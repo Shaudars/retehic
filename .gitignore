@@ -4,6 +4,8 @@
 .LSOverride
 Icon?
 ._*
+# "Icon?" also matches the Windows app's icons/ folder on case-insensitive filesystems
+!windows/src-tauri/icons/
 
 # Swift Package Manager & Xcode
 .build/

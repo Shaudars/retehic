@@ -1,0 +1,14 @@
+{
+  "name": "retehic-windows",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Windows (Tauri) edition of retehic, the OSINT investigation canvas.",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "serve": "node scripts/serve.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

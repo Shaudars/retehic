@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>retehic</title>
+    <link rel="icon" href="icon.png" />
+    <link rel="stylesheet" href="vendor/leaflet.css" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="toolbar"></header>
+      <div id="body">
+        <aside id="sidebar"></aside>
+        <main id="stage">
+          <div id="graph-host" class="host"></div>
+          <div id="globe-host" class="host" style="display: none"></div>
+          <div id="hud-top"></div>
+          <div id="hud-provider" class="glass" hidden></div>
+          <div id="hud-bottom">
+            <div id="legend" class="glass"></div>
+            <div class="grow"></div>
+            <div id="zoom-hud" class="glass"></div>
+          </div>
+        </main>
+        <aside id="inspector"></aside>
+      </div>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </div>
+
+    <script src="vendor/d3-array.min.js"></script>
+    <script src="vendor/d3-geo.min.js"></script>
+    <script src="vendor/topojson-client.min.js"></script>
+    <script src="vendor/leaflet.js"></script>
+    <script type="module" src="js/main.js"></script>
+  </body>
+</html>
