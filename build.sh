@@ -12,7 +12,7 @@ if [[ -d "$SCRIPT_DIR/OSINTCanva.app" ]]; then
   rm -rf "$SCRIPT_DIR/OSINTCanva.app"
 fi
 
-SDK_PATH="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+SDK_PATH="${SDK_PATH:-/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk}"
 
 echo "Building retehic..."
 swiftc \

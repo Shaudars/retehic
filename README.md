@@ -7,7 +7,7 @@
 <h1>retehic</h1>
 
 <p>
-  <strong>A native macOS OSINT investigation canvas, link-analysis graph, and 3D geospatial workspace.</strong>
+  <strong>An OSINT investigation canvas, link-analysis graph, and 3D geospatial workspace for macOS and Windows.</strong>
 </p>
 
 <p>
@@ -17,12 +17,20 @@
 <p>
   <a href="https://github.com/Shaudars/retehic/stargazers"><img src="https://img.shields.io/github/stars/Shaudars/retehic?style=flat-square&color=4fe3ff" alt="GitHub stars" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B-1e293b?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-1e293b?style=flat-square" alt="Windows 10/11" />
   <img src="https://img.shields.io/badge/swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
   <img src="https://img.shields.io/badge/dependencies-zero-22c55e?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/storage-local%20JSON-38bdf8?style=flat-square" alt="Local JSON" />
 </p>
 
+<h3>
+  <a href="https://github.com/Shaudars/retehic/releases/latest/download/retehic-macos-apple-silicon.zip">⬇ Download for macOS</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/Shaudars/retehic/releases/latest/download/retehic-windows-setup.exe">⬇ Download for Windows</a>
+</h3>
+
 <p>
+  <a href="#download">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#live-actions-tracking">Live Actions Tracking</a> ·
@@ -61,7 +69,23 @@ Open-source intelligence work usually ends up scattered across browser tabs, spr
 
 ---
 
+## Download
+
+| Platform | File | First launch |
+| :--- | :--- | :--- |
+| **macOS 14+** (Apple Silicon) | [`retehic-macos-apple-silicon.zip`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-macos-apple-silicon.zip) | Unzip and move `retehic.app` to Applications. The app is not notarized, so allow it in **System Settings → Privacy & Security → Open Anyway**. |
+| **Windows 10/11** installer | [`retehic-windows-setup.exe`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-windows-setup.exe) | Not code-signed: in SmartScreen choose **More info → Run anyway**. |
+| **Windows 10/11** portable | [`retehic-windows-portable.exe`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-windows-portable.exe) | Same as above; runs without installing. |
+
+All versions are listed on the [Releases page](https://github.com/Shaudars/retehic/releases).
+
+The Windows edition is a separate implementation (Tauri) that lives in [`windows/`](windows/). Case files are interchangeable between the two, but Windows does not yet have **Live Actions Tracking** and uses different map providers. See [`windows/README.md`](windows/README.md) for the differences.
+
+---
+
 ## Quick Start
+
+The steps below build the macOS app from source. For Windows, see [`windows/README.md`](windows/README.md).
 
 ### Requirements
 
@@ -269,6 +293,8 @@ Everything lives in a compact, dependency-free Swift target under `Sources/OSINT
 retehic/
 ├── Package.swift                             # Swift Package Manager manifest (macOS 14+)
 ├── build.sh                                  # Native .app bundle & icon build script
+├── windows/                                  # Windows edition (Tauri), see windows/README.md
+├── .github/workflows/build.yml               # Builds both apps; a v* tag publishes a release
 ├── docs/
 │   └── logo.png                              # Rendered macOS Dark Mode app icon
 ├── OSINTcanva.icon/                          # Icon source assets & metadata

@@ -1,0 +1,106 @@
+name: Build and release
+
+# Every push to main checks that both apps still build. Pushing a tag such as v1.0.0 also publishes
+# the two downloads as a GitHub Release.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "Sources/**"
+      - "windows/**"
+      - "retehic.app/**"
+      - "OSINTcanva.icon/**"
+      - "build.sh"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build app
+        run: |
+          export SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+          ./build.sh
+
+      - name: Sign ad hoc and zip
+        run: |
+          # The custom Finder icon set during the build cannot be part of a signed bundle.
+          rm -f retehic.app/Icon?
+          xattr -cr retehic.app
+          codesign --force --deep --sign - retehic.app
+          codesign --verify --deep --strict retehic.app
+          ditto -c -k --keepParent retehic.app retehic-macos-apple-silicon.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retehic-macos
+          path: retehic-macos-apple-silicon.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build installer
+        run: npx tauri build
+
+      - name: Collect installer and portable exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe dist/retehic-windows-setup.exe
+          Copy-Item src-tauri/target/release/retehic.exe dist/retehic-windows-portable.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retehic-windows
+          path: windows/dist/*.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "retehic $GITHUB_REF_NAME" \
+            --notes "**macOS 14+ (Apple Silicon):** download \`retehic-macos-apple-silicon.zip\`, unzip, move \`retehic.app\` to Applications. The app is not notarized: on first launch open System Settings, Privacy & Security, then click **Open Anyway**.
+
+          **Windows 10/11:** download \`retehic-windows-setup.exe\` (installer) or \`retehic-windows-portable.exe\` (no install). The files are not code-signed: in SmartScreen choose **More info**, then **Run anyway**."
