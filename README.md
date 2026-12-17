@@ -1,107 +1,259 @@
-# retehic
+<div align="center">
 
-**retehic** is a native macOS Open-Source Intelligence (OSINT) investigation canvas, link-analysis graph, and 3D geospatial workspace built with SwiftUI, AppKit, and MapKit.
+<p>
+  <img src="docs/logo.png" alt="retehic app icon" width="112" />
+</p>
 
-Designed with zero third-party dependencies, `retehic` lets analysts map targets, identities, infrastructure, media evidence, and geographic footprints across an interactive force-directed graph and a 3D Earth globe—all inside a fast, dark-mode native desktop app.
+<h1>retehic</h1>
+
+<p>
+  <strong>A native macOS OSINT investigation canvas, link-analysis graph, and 3D geospatial workspace.</strong>
+</p>
+
+<p>
+  <em>Map targets, identities, infrastructure, media evidence, and global coordinates in one fast, local-first desktop app.</em>
+</p>
+
+<p>
+  <a href="https://github.com/Shaudars/retehic/stargazers"><img src="https://img.shields.io/github/stars/Shaudars/retehic?style=flat-square&color=4fe3ff" alt="GitHub stars" /></a>
+  <img src="https://img.shields.io/badge/platform-macOS%2014%2B-1e293b?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
+  <img src="https://img.shields.io/badge/swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
+  <img src="https://img.shields.io/badge/dependencies-zero-22c55e?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/storage-local%20JSON-38bdf8?style=flat-square" alt="Local JSON" />
+</p>
+
+<p>
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#capabilities">Capabilities</a> ·
+  <a href="#entity-taxonomy">Entity Taxonomy</a> ·
+  <a href="#osint-search-engine">OSINT Search</a> ·
+  <a href="#the-first-five-minutes">First Five Minutes</a> ·
+  <a href="#architecture">Architecture</a>
+</p>
+
+</div>
 
 ---
 
-## Features
+## Why retehic
 
-### Interactive Force-Directed Investigation Graph
-- **Rich OSINT Entity Taxonomy** — Model investigations using specialized node types:
-  - **Base Target** (primary subject, pinned by default)
-  - **Group** (collapsible container that combines multiple nodes and redirects their relationships, with single-node extraction and full ungrouping)
-  - **Folder** (dedicated evidence & screenshot gallery container)
-  - **Account**, **Person**, **Place**, **Name / Alias**, **Event**, and **Point / Note**
-- **Live Physics & Canvas Controls** — Toggleable force-directed layout simulation, pan & zoom gestures, node pinning, hover neighborhood highlighting, relationship connection mode, and toggleable edge labels.
-- **Evidence & Metadata** — Attach profile pictures or evidence galleries, custom key-value metadata, freeform analyst notes, and labeled directional relationships.
+Open-source intelligence work usually ends up scattered across browser tabs, spreadsheets, note apps, and map pins. **retehic** brings link analysis, visual evidence, and 3D geospatial context into a single native macOS workspace built directly with **SwiftUI**, **AppKit**, and **MapKit**.
 
-### 3D Globe & Geospatial Intelligence
-- **Dual Workspace Modes** — Seamlessly switch between the **2D Graph Canvas** and an interactive **3D Globe / Street Map**.
-- **Multiple Map Providers** — Choose between **Apple 3D Globe** (*Hybrid*, *Standard*, *Satellite*) and **OpenStreetMap (OSM)** tile overlays.
-- **Geodesic Link Visualization** — Automatically plots geotagged entities (from explicit latitude/longitude or parsed coordinate metadata) and renders geodesic arcs between connected nodes.
-- **Click-to-Place & External Map Handoff** — Place node coordinates directly on the map with a crosshair cursor, fly smoothly to street level, or open locations in Apple Maps, Google Maps, or OpenStreetMap.
+> Zero third-party dependencies. Zero cloud accounts. Every investigation lives in a self-contained `.json` file you control.
 
-### OSINT Search Engine Window
-- **Recon & Dork Matrix** — Dedicated floating window linked to your active investigation graph with entity-aware search builders (*Username / Handle*, *Email*, *Domain / Host*, *Person*, *Location / Coordinates*, *General Dork*) grouped across Identity & Social, Domains & Infra, Code & Leaks, and Geolocation.
-- **Graph Correlation** — Cross-reference queries against existing nodes, metadata, notes, and grouped members in the current workspace.
-- **Engine Connectors (Prepared Pipeline)** — Configurable connector architecture prepared for open and API-backed endpoints (GitHub Public Recon, CRT.sh Certificate Transparency, OSM Nominatim, OpenPGP Keyserver, Shodan, Hunter).
-
-### Directory, Adaptive Inspector & Portability
-- **Directory Sidebar** — Live node/link/geotagged metrics, full-text search, category & geotag filter chips, and multi-mode sorting (*Category*, *Name A–Z*, *Most Linked*, *Geotagged First*).
-- **Adaptive Inspector** — Docked side panel on wide windows that automatically transitions into a floating glass drawer in compact windows.
-- **Self-Contained JSON Export / Import** — Save and restore full investigations—including embedded images, grouped nodes, coordinates, and edges—as portable `.json` files. Ships with a built-in sample investigation (*Operation ZeroCool*).
+<table>
+<tr>
+<td width="33%" valign="top">
+<strong>Native &amp; Lightweight</strong><br />
+<sub>Built with pure Swift and Apple system frameworks. No Electron, no background daemons, no package bloat—launches straight into a dark-mode desktop canvas.</sub>
+</td>
+<td width="33%" valign="top">
+<strong>Dual 2D + 3D Workspace</strong><br />
+<sub>Move seamlessly between a live force-directed link graph and an interactive 3D Earth globe with geodesic arcs connecting geotagged entities.</sub>
+</td>
+<td width="33%" valign="top">
+<strong>Local-First &amp; Portable</strong><br />
+<sub>Export entire cases—nodes, edges, grouped clusters, coordinates, and embedded image galleries—into one portable JSON archive.</sub>
+</td>
+</tr>
+</table>
 
 ---
 
-## Requirements
+## Quick Start
+
+### Requirements
 
 - **macOS 14.0 (Sonoma)** or later
 - **Swift 5.9+** (Xcode or macOS Command Line Tools)
-- **Apple Silicon (`arm64`)** for the default `build.sh` bundle script (or any supported macOS architecture via Swift Package Manager)
+- **Apple Silicon (`arm64`)** for the default `./build.sh` script (or any macOS architecture via Swift Package Manager)
 
----
+### Option 1: Build the Native `.app` Bundle *(Recommended)*
 
-## Getting Started
-
-### Build the Native `.app` Bundle (Recommended)
-
-The included build script compiles the Swift sources directly with `swiftc`, packages the macOS Dark Mode app icon from `OSINTcanva.icon`, and outputs a runnable `retehic.app` bundle:
+Compiles the Swift sources with `-O`, renders and packages the Dark Mode macOS icon from `OSINTcanva.icon`, and produces a standalone `retehic.app`:
 
 ```zsh
+git clone https://github.com/Shaudars/retehic.git
+cd retehic
 chmod +x build.sh
 ./build.sh
 open retehic.app
 ```
 
-### Run via Swift Package Manager
-
-You can also build and run `retehic` directly with SwiftPM:
+### Option 2: Run with Swift Package Manager
 
 ```zsh
+git clone https://github.com/Shaudars/retehic.git
+cd retehic
 swift run
 ```
 
 ---
 
-## Project Structure
+## Capabilities
+
+### Force-Directed Investigation Graph
+- **Live Physics Simulation** — Toggleable force-directed layout with smooth node dragging, pan/zoom gestures, node pinning, and hover neighborhood highlighting.
+- **Directional Link Analysis** — Connect any two entities via toolbar or context menu, customize relationship labels inline, and toggle edge labels on the canvas.
+- **Dynamic Grouping & Collapsing** — Combine related nodes into a single **Group** container that automatically redirects external edges; inspect members, extract individual nodes, or ungroup everything at any time.
+- **Evidence & Media Galleries** — Attach profile pictures or evidence screenshots to any node, set a primary avatar, or organize media inside dedicated **Folder** nodes with one-click copy/move routing.
+
+### 3D Globe & Geospatial Intelligence
+- **Instant View Switching** — Flip between the **2D Graph Canvas** and **3D Globe / Street Map** from the sidebar pill or floating HUD while keeping selection synchronized.
+- **Multiple Map Providers** — Switch on the fly between **Apple 3D Globe** (*Hybrid*, *Standard*, *Satellite*) and **OpenStreetMap (OSM)** tile overlays.
+- **Geodesic Link Arcs** — Automatically plots entities with explicit `latitude`/`longitude` coordinates, parsed coordinate metadata (`coord`, `lat`, `gps`, `loc`), or known place names, drawing curved geodesic links between connected nodes.
+- **Crosshair Placement & Handoff** — Click directly on the map to pin a node's coordinates, fly smoothly to street level, or hand off coordinates to **Apple Maps**, **Google Maps**, or **OpenStreetMap**.
+
+### Directory, Adaptive Inspector & Portability
+- **Investigation Directory** — Live counters (nodes, links, geotagged entities), full-text search across labels/notes/metadata/members, category & geotag filter chips, and multi-mode sorting (*Category*, *Name A–Z*, *Most Linked*, *Geotagged First*).
+- **Adaptive Inspector Layout** — Automatically docks side-by-side on wide windows and transitions into a floating glass drawer on compact windows (`< 780pt`).
+- **Self-Contained Archives** — Save and restore full workspaces as portable `.json` files with embedded JPEG-compressed images. Includes a preloaded sample case (**Operation ZeroCool**) so you can explore every view immediately.
+
+---
+
+## Entity Taxonomy
+
+`retehic` models investigations using nine purpose-built node types, each with distinct visual hierarchy and behavior:
+
+| Node Type | Role | Behavior |
+| :--- | :--- | :--- |
+| **Base Target** | Primary subject of investigation | Largest node radius (`30pt`), crimson accent, pinned by default |
+| **Group** | Collapsible entity cluster | Combines multiple nodes and redirects relationships; supports extraction & ungrouping |
+| **Folder** | Visual evidence & screenshot container | Dedicated media gallery hub; receives images moved/copied from other nodes |
+| **Account** | Handles, emails, domains, profiles | Standard point node for online identities and digital footprints |
+| **Person** | Individuals, associates, analysts | Tracks human subjects, collaborators, and contacts |
+| **Place** | Physical locations, offices, relays | Geotaggable anchor for 3D globe plotting and external map handoff |
+| **Name / Alias** | Legal names, callsigns, WHOIS names | Links identities across pseudonyms and historical records |
+| **Event** | Incidents, timestamps, meetings | Captures chronological milestones and operational activity |
+| **Point / Note** | Freeform indicators & observations | Flexible catch-all entity for artifacts, leads, or analyst notes |
+
+---
+
+## OSINT Search Engine
+
+Launch the dedicated **OSINT Search Engine** window from the toolbar to pivot straight from any selected graph node into structured reconnaissance:
+
+- **Entity-Aware Recon & Dork Matrix** — Pre-fills from your active node and tailors queries across 6 modes: *Username / Handle*, *Email Address*, *Domain / Host*, *Person / Real Name*, *Location / Coordinates*, and *General Dork*.
+- **Built-In Pivot Sources** — Launches targeted lookups across *GitHub User & Commit Recon*, *X / Social Handle Footprint*, *CRT.sh Certificate Transparency*, *OpenPGP Keyserver*, *Wayback Machine*, *Google / DuckDuckGo OSINT Dorks*, *OpenStreetMap / Nominatim*, and *Google Maps Satellite & Street Recon*.
+- **Workspace Graph Correlation** — Cross-references any query against existing nodes, custom metadata, notes, and nested group members in your active graph.
+
+<details>
+<summary><strong>Prepared API Connector Pipeline (6 Endpoints)</strong></summary>
+<br />
+
+| Connector | Category | Endpoint Pattern | Auth |
+| :--- | :--- | :--- | :--- |
+| **GitHub Public Recon API** | Code & Commits | `https://api.github.com/search/users?q={query}` | Optional PAT |
+| **CRT.sh Certificate Transparency** | Domains & Subdomains | `https://crt.sh/?q={query}&output=json` | Keyless (Open) |
+| **OSM Nominatim Geocoder** | Geolocation | `https://nominatim.openstreetmap.org/search?format=json&q={query}` | Keyless (Open) |
+| **OpenPGP Keyserver** | Identity & Keys | `https://keys.openpgp.org/vks/v1/by-email/{query}` | Keyless (Open) |
+| **Shodan Host & Banner Index** | Infrastructure | `https://api.shodan.io/shodan/host/search?query={query}` | `SHODAN_API_KEY` |
+| **Hunter / Breach Intelligence** | Email & Domain OSINT | `https://api.hunter.io/v2/domain-search?domain={query}` | `HUNTER_API_KEY` |
+
+</details>
+
+---
+
+## The First Five Minutes
+
+`retehic` launches with **Operation ZeroCool**, a built-in sample investigation spanning Riga, Tallinn, Frankfurt, Vilnius, Stockholm, and Geneva:
+
+1. **Explore the Force Graph** — Drag nodes around, hover over any entity to isolate its immediate neighborhood, and toggle physics or edge labels from the top toolbar.
+2. **Inspect & Enrich** — Click any node to edit its metadata key-value pairs, analyst notes, coordinates, relationships, or attached evidence images in the right Inspector.
+3. **Collapse & Expand Clusters** — Inspect the pre-built **Group** node to see how member entities collapse cleanly while retaining external links, or combine two nodes of your own.
+4. **Switch to the 3D Globe** — Click **Globe** in the sidebar to see the investigation projected across Earth with geodesic arcs. Switch between Apple 3D Satellite/Hybrid and OpenStreetMap, or drop a new pin with crosshair click-to-place.
+5. **Pivot with OSINT Search** — Open the **Search Engine** window to run entity-aware dorks on your selected node, correlate hits against your graph, and export your case via **File Menu → Export Investigation (.json)…**.
+
+<details>
+<summary><strong>Preview portable investigation <code>.json</code> format</strong></summary>
+<br />
+
+```json
+{
+  "title": "Operation ZeroCool",
+  "nodes": [
+    {
+      "id": "E621E1F8-C36C-495A-93FC-0C247A3E6E5F",
+      "label": "Target: \"ZeroCool\"",
+      "subtitle": "Primary Subject",
+      "type": "Base Target",
+      "notes": "Main target of investigation.",
+      "metadata": [
+        { "key": "Status", "value": "Active" },
+        { "key": "Confidence", "value": "High" }
+      ],
+      "pictures": [],
+      "groupedNodes": [],
+      "x": 0,
+      "y": 0,
+      "isPinned": true,
+      "latitude": 56.9496,
+      "longitude": 24.1052,
+      "locationName": "Riga, Latvia (Primary Ops)"
+    }
+  ],
+  "edges": [
+    {
+      "sourceId": "E621E1F8-C36C-495A-93FC-0C247A3E6E5F",
+      "targetId": "9C5B94B1-35FD-49BB-A110-8E6FC0226625",
+      "label": "owns account"
+    }
+  ]
+}
+```
+
+</details>
+
+---
+
+## Architecture
+
+Everything lives in a compact, dependency-free Swift target under `Sources/OSINTCanva/`:
+
+| Module | Responsibility |
+| :--- | :--- |
+| `OSINTCanvaApp.swift` | macOS app entry point, `AppDelegate`, window sizing, and `--generate-icon` CLI hook |
+| `Models.swift` | `OSINTNode`, `OSINTEdge`, `InvestigationGraph`, coordinate parser, and sample dataset |
+| `GraphViewModel.swift` | Shared observable state, force-directed physics loop, group operations, and JSON I/O |
+| `ContentView.swift` | Split-view shell, directory sidebar, search/sort/filter controls, and adaptive Inspector |
+| `GraphCanvasView.swift` | 2D interactive canvas, pan/zoom transforms, node/edge rendering, and hover highlighting |
+| `GlobeMapView.swift` | `MKMapView` 3D globe bridge, OSM tile overlays, geodesic arcs, and click-to-place HUD |
+| `InspectorSidebarView.swift` | Entity editor, evidence gallery, metadata manager, geolocation tools, and edge links |
+| `SearchEngineWindowView.swift` | Floating OSINT Recon & Dork Matrix window, graph correlation, and connector pipeline |
+| `AppIconRenderer.swift` | Programmatic Dark Mode macOS squircle iconset generator from `OSINTcanva.icon` |
+| `DelayedHoverName.swift` | Delayed inline toolbar hover label helpers |
+
+<details>
+<summary><strong>Repository Layout</strong></summary>
+<br />
 
 ```text
 retehic/
 ├── Package.swift                             # Swift Package Manager manifest (macOS 14+)
 ├── build.sh                                  # Native .app bundle & icon build script
-├── OSINTcanva.icon/                          # App icon source assets & metadata
+├── docs/
+│   └── logo.png                              # Rendered macOS Dark Mode app icon
+├── OSINTcanva.icon/                          # Icon source assets & metadata
 ├── retehic.app/
 │   └── Contents/
 │       └── Info.plist                        # macOS app bundle manifest
 └── Sources/
     └── OSINTCanva/
-        ├── OSINTCanvaApp.swift               # App entry point, AppDelegate & icon CLI hook
-        ├── Models.swift                      # Node, Edge, Graph models & sample dataset
-        ├── GraphViewModel.swift              # State, physics simulation, groups & JSON I/O
-        ├── ContentView.swift                 # Main split view, toolbar & directory sidebar
-        ├── GraphCanvasView.swift             # 2D interactive force-directed graph canvas
-        ├── GlobeMapView.swift                # 3D MapKit globe, OSM tiles & geodesic edges
-        ├── InspectorSidebarView.swift        # Node inspector, galleries, metadata & links
-        ├── SearchEngineWindowView.swift      # OSINT Search Engine & correlation window
-        ├── AppIconRenderer.swift             # Programmatic macOS squircle icon generator
-        └── DelayedHoverName.swift            # Delayed inline hover tooltip helpers
+        ├── OSINTCanvaApp.swift
+        ├── Models.swift
+        ├── GraphViewModel.swift
+        ├── ContentView.swift
+        ├── GraphCanvasView.swift
+        ├── GlobeMapView.swift
+        ├── InspectorSidebarView.swift
+        ├── SearchEngineWindowView.swift
+        ├── AppIconRenderer.swift
+        └── DelayedHoverName.swift
 ```
 
----
-
-## Usage Overview
-
-1. **Create Entities** — Use the top toolbar or sidebar quick-add buttons to add a **Base Target**, **Group**, **Folder**, or **Point Node**.
-2. **Connect Relationships** — Select a node and click **Connect Node** (or use the node context menu) to link it to another entity, then edit the relationship label in the Inspector.
-3. **Group & Organize** — Combine related nodes into a **Group** node to simplify dense graphs while preserving edges; expand or extract members anytime.
-4. **Geolocate & Explore in 3D** — Switch to **Globe** mode from the sidebar pill or bottom-right HUD to inspect spatial connections, click to place coordinates, and switch between Apple 3D Globe and OpenStreetMap.
-5. **Run OSINT Recon** — Open the **Search Engine** window from the toolbar to generate targeted recon queries from your selected node and correlate findings back into the graph.
-6. **Save & Share** — Use **File Menu → Export Investigation (.json)…** to archive or transfer your workspace.
+</details>
 
 ---
 
-## Disclaimer
-
-`retehic` is intended for lawful Open-Source Intelligence (OSINT) research, cybersecurity investigations, journalism, and educational link analysis. Users are responsible for complying with all applicable laws and platform terms of service.
+> [!NOTE]
+> **Disclaimer:** `retehic` is intended for lawful Open-Source Intelligence (OSINT) research, cybersecurity investigations, journalism, and educational link analysis. Users are responsible for complying with all applicable laws and third-party platform terms of service.
