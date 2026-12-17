@@ -143,6 +143,10 @@ export const makeEdge = (sourceId, targetId, label = "") => ({ id: uid(), source
 
 // ---- JSON (de)serialisation -----------------------------------------------------------
 
+// Investigation files can come from other people, and these two fields end up inside HTML attributes.
+const safeId = (v) => String(v).toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+const safeBase64 = (v) => String(v).replace(/[^A-Za-z0-9+/=]/g, "");
+
 /** Normalise a decoded node, tolerating missing optional keys exactly like the Swift decoder. */
 function normaliseNode(raw) {
   if (!raw || typeof raw.label !== "string") throw new Error("Node is missing a label");
@@ -150,20 +154,20 @@ function normaliseNode(raw) {
   const num = (v, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
   const optNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return {
-    id: typeof raw.id === "string" && raw.id ? raw.id.toUpperCase() : uid(),
+    id: (typeof raw.id === "string" && safeId(raw.id)) || uid(),
     label: raw.label,
     subtitle: raw.subtitle ?? "",
     type: raw.type,
     notes: raw.notes ?? "",
     metadata: (raw.metadata ?? []).map((m) => ({
-      id: typeof m.id === "string" && m.id ? m.id.toUpperCase() : uid(),
+      id: (typeof m.id === "string" && safeId(m.id)) || uid(),
       key: String(m.key ?? ""),
       value: String(m.value ?? ""),
     })),
     pictures: (raw.pictures ?? []).map((p) => ({
-      id: typeof p.id === "string" && p.id ? p.id.toUpperCase() : uid(),
+      id: (typeof p.id === "string" && safeId(p.id)) || uid(),
       title: String(p.title ?? ""),
-      imageData: String(p.imageData ?? ""),
+      imageData: safeBase64(p.imageData ?? ""),
     })),
     groupedNodes: (raw.groupedNodes ?? []).map(normaliseNode),
     x: num(raw.x),
@@ -186,9 +190,9 @@ export function graphFromJSON(text) {
   const edges = (raw.edges ?? []).map((e) => {
     if (!e.sourceId || !e.targetId) throw new Error("Edge is missing sourceId/targetId");
     return {
-      id: typeof e.id === "string" && e.id ? e.id.toUpperCase() : uid(),
-      sourceId: String(e.sourceId).toUpperCase(),
-      targetId: String(e.targetId).toUpperCase(),
+      id: (typeof e.id === "string" && safeId(e.id)) || uid(),
+      sourceId: safeId(e.sourceId),
+      targetId: safeId(e.targetId),
       label: e.label ?? "",
     };
   });

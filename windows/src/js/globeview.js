@@ -5,7 +5,7 @@
 
 import { store } from "./store.js";
 import { typeInfo } from "./model.js";
-import { clamp } from "./util.js";
+import { clamp, esc } from "./util.js";
 import { svg } from "./icons.js";
 import { showMenu } from "./ui.js";
 import { nodeMenu } from "./graphview.js";
@@ -566,7 +566,8 @@ export class GlobeView {
         html: `<div class="map-pin${sel ? " sel" : ""}${loc.isExact ? "" : " est"}" style="--c:${info.color}">${svg(info.icon, 15, "#fff", 2.1)}</div>`,
       });
       const m = L.marker([loc.latitude, loc.longitude], { icon, zIndexOffset: sel ? 1000 : 0, keyboard: false });
-      m.bindTooltip(`${n.label}${loc.locationLabel ? ` — ${loc.locationLabel}` : ""}`, {
+      // Leaflet renders tooltip strings as HTML.
+      m.bindTooltip(esc(`${n.label}${loc.locationLabel ? ` — ${loc.locationLabel}` : ""}`), {
         direction: "top",
         offset: [0, -14],
         permanent: sel,
