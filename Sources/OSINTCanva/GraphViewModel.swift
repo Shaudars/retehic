@@ -57,6 +57,7 @@ final class GraphViewModel: ObservableObject {
     @Published var globeFocusLat: Double = 56.9496
     @Published var globeFocusLon: Double = 20.0
     @Published var globePitch: Double = 0
+    @Published var globeHeading: Double? = nil
     @Published var globeCameraTrigger: Int = 0
 
     @Published var searchText: String = ""
@@ -545,6 +546,7 @@ final class GraphViewModel: ObservableObject {
         }
         globeCameraDistance = 6_200_000
         globePitch = 0
+        globeHeading = 0
         globeCameraTrigger &+= 1
     }
 

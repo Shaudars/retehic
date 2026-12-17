@@ -56,6 +56,189 @@ struct EdgeOverlayStyle: Equatable {
     let strokeBlue: CGFloat
 }
 
+final class LiveActionSignalAnnotation: NSObject, MKAnnotation {
+    let signalId: String
+    dynamic var coordinate: CLLocationCoordinate2D
+    var title: String?
+    var subtitle: String?
+    var signal: LiveActionSignal
+    var isSelected: Bool
+    var isTracked: Bool
+    var showReticle: Bool
+
+    init(signal: LiveActionSignal, isSelected: Bool, isTracked: Bool, showReticle: Bool) {
+        self.signalId = signal.id
+        self.signal = signal
+        self.coordinate = signal.coordinate
+        self.title = signal.title
+        self.subtitle = signal.subtitle
+        self.isSelected = isSelected
+        self.isTracked = isTracked
+        self.showReticle = showReticle
+        super.init()
+    }
+}
+
+struct LiveActionSignalBadgeView: View {
+    let signal: LiveActionSignal
+    let isSelected: Bool
+    let isTracked: Bool
+    let showReticle: Bool
+    let onSelect: () -> Void
+    let onDoubleClick: () -> Void
+
+    var body: some View {
+        let color = signal.isAlert ? Color.red : signal.kind.accentColor
+        let showTag = isSelected || isTracked || signal.isAlert || signal.kind == .satellite || signal.kind == .earthquake
+
+        VStack(spacing: 2) {
+            ZStack {
+                if showReticle && (isSelected || isTracked || signal.isAlert) {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            isTracked ? Color.yellow : color,
+                            style: StrokeStyle(lineWidth: isTracked ? 1.8 : 1.3, dash: [4, 3])
+                        )
+                        .frame(width: 30, height: 30)
+                }
+
+                switch signal.kind {
+                case .aircraft:
+                    let angle = (signal.headingDegrees ?? 90) - 90
+                    Image(systemName: "airplane")
+                        .font(.system(size: isSelected || isTracked ? 14 : 11.5, weight: .bold))
+                        .foregroundStyle(isTracked ? .yellow : color)
+                        .rotationEffect(.degrees(angle))
+                        .shadow(color: .black.opacity(0.85), radius: 2.5)
+
+                case .satellite:
+                    Circle()
+                        .strokeBorder(color.opacity(0.65), lineWidth: 1.5)
+                        .frame(width: 24, height: 24)
+                    Circle()
+                        .fill(color)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().strokeBorder(.white, lineWidth: 1.2))
+                        .shadow(color: color.opacity(0.9), radius: 6)
+
+                case .earthquake:
+                    let mag = signal.magnitude ?? 3.0
+                    let ringSize = CGFloat(min(30, max(14, mag * 4.2)))
+                    Circle()
+                        .fill(color.opacity(0.24))
+                        .frame(width: ringSize, height: ringSize)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(color, lineWidth: mag >= 5.0 ? 2.0 : 1.4)
+                        )
+                    Circle()
+                        .fill(color)
+                        .frame(width: 6, height: 6)
+
+                case .naturalEvent:
+                    let iconName: String = {
+                        let sub = signal.subtitle.lowercased()
+                        if sub.contains("fire") { return "flame.fill" }
+                        if sub.contains("storm") || sub.contains("cyclone") { return "hurricane" }
+                        if sub.contains("volcan") { return "mountain.2.fill" }
+                        return "exclamationmark.triangle.fill"
+                    }()
+                    Circle()
+                        .fill(color.opacity(0.26))
+                        .frame(width: 22, height: 22)
+                        .overlay(Circle().strokeBorder(color, lineWidth: 1.3))
+                    Image(systemName: iconName)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(color)
+                        .shadow(color: .black.opacity(0.8), radius: 2)
+                }
+            }
+            .frame(width: 32, height: 32)
+
+            if showTag {
+                Text(compactLabel)
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1.5)
+                    .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .strokeBorder(isTracked ? Color.yellow : color.opacity(0.65), lineWidth: 0.9)
+                    )
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { onDoubleClick() }
+        .onTapGesture { onSelect() }
+    }
+
+    private var compactLabel: String {
+        switch signal.kind {
+        case .earthquake:
+            if let mag = signal.magnitude { return String(format: "M%.1f", mag) }
+            return signal.title
+        default:
+            return signal.title
+        }
+    }
+}
+
+final class HostingSignalAnnotationView: MKAnnotationView {
+    private var hostingView: NSHostingView<LiveActionSignalBadgeView>?
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        canShowCallout = false
+        collisionMode = .none
+    }
+
+    @available(*, unavailable)
+    required init?(coder aDecoder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @MainActor
+    func configure(with sigAnn: LiveActionSignalAnnotation, store: LiveActionsStore, viewModel: GraphViewModel) {
+        let badge = LiveActionSignalBadgeView(
+            signal: sigAnn.signal,
+            isSelected: sigAnn.isSelected,
+            isTracked: sigAnn.isTracked,
+            showReticle: sigAnn.showReticle,
+            onSelect: { [weak store] in
+                store?.selectedSignalId = sigAnn.signalId
+            },
+            onDoubleClick: { [weak store, weak viewModel] in
+                guard let store, let viewModel else { return }
+                store.selectedSignalId = sigAnn.signalId
+                store.focusCamera(on: sigAnn.signal, closeUp: true, in: viewModel)
+            }
+        )
+
+        if let hostingView {
+            hostingView.rootView = badge
+        } else {
+            let host = NSHostingView(rootView: badge)
+            addSubview(host)
+            self.hostingView = host
+        }
+
+        if let hostingView {
+            let intrinsic = hostingView.intrinsicContentSize
+            let size = NSSize(width: max(intrinsic.width, 34), height: max(intrinsic.height, 34))
+            if frame.size != size {
+                frame = NSRect(origin: .zero, size: size)
+            }
+            hostingView.frame = bounds
+            centerOffset = .zero
+        }
+
+        displayPriority = (sigAnn.isSelected || sigAnn.isTracked || sigAnn.signal.isAlert) ? .required : .defaultLow
+        zPriority = sigAnn.isTracked ? .max : (sigAnn.isSelected ? .defaultSelected : .defaultUnselected)
+    }
+}
+
 // MARK: - SwiftUI Badge Rendered Inside Each Globe / Map Annotation
 
 struct GlobeNodeBadgeView: View {
@@ -182,6 +365,7 @@ struct GlobeNodeBadgeView: View {
 
 struct GlobeMapRepresentable: NSViewRepresentable {
     @ObservedObject var viewModel: GraphViewModel
+    @ObservedObject var liveActions: LiveActionsStore
     let onMapCoordinateClick: (CLLocationCoordinate2D) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -237,11 +421,17 @@ struct GlobeMapRepresentable: NSViewRepresentable {
                 latitude: viewModel.globeFocusLat,
                 longitude: viewModel.globeFocusLon
             )
+            let targetHeading = viewModel.globeHeading ?? mapView.camera.heading
+            if viewModel.globeHeading != nil {
+                DispatchQueue.main.async {
+                    viewModel.globeHeading = nil
+                }
+            }
             let camera = MKMapCamera(
                 lookingAtCenter: center,
                 fromDistance: viewModel.globeCameraDistance,
                 pitch: viewModel.globePitch,
-                heading: mapView.camera.heading
+                heading: targetHeading
             )
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.55
@@ -251,6 +441,7 @@ struct GlobeMapRepresentable: NSViewRepresentable {
         }
 
         context.coordinator.syncAnnotationsAndOverlays(on: mapView)
+        context.coordinator.syncLiveActionSignalsAndOverlays(on: mapView)
     }
 
     // MARK: - Custom MKMapView Subclass for Click-to-Place Location
@@ -295,6 +486,10 @@ struct GlobeMapRepresentable: NSViewRepresentable {
         private var osmTileOverlay: MKTileOverlay?
         private var edgeStylesByTitle: [String: EdgeOverlayStyle] = [:]
         private var lastEdgeStylesSnapshot: [EdgeOverlayStyle] = []
+        private var lastLiveActionOverlaySignature: String = ""
+        private var lastRadarSignature: String = ""
+        private var lastTelemetryUpdate: Date = .distantPast
+        private var lastAircraftFetchCenter: CLLocationCoordinate2D? = nil
 
         init(parent: GlobeMapRepresentable) {
             self.parent = parent
@@ -457,7 +652,180 @@ struct GlobeMapRepresentable: NSViewRepresentable {
             }
         }
 
+        func syncLiveActionSignalsAndOverlays(on mapView: MKMapView) {
+            let store = parent.liveActions
+            let vm = parent.viewModel
+
+            let existingSignals = mapView.annotations.compactMap { $0 as? LiveActionSignalAnnotation }
+
+            if !store.isLiveTrackingEnabled {
+                if !existingSignals.isEmpty {
+                    mapView.removeAnnotations(existingSignals)
+                }
+                let staleTrails = mapView.overlays.filter { ($0.title ?? nil)?.hasPrefix("la-") == true }
+                if !staleTrails.isEmpty {
+                    mapView.removeOverlays(staleTrails)
+                }
+                lastLiveActionOverlaySignature = ""
+                lastRadarSignature = ""
+                return
+            }
+
+            let visible = store.visibleSignals
+            let existingById = Dictionary(uniqueKeysWithValues: existingSignals.map { ($0.signalId, $0) })
+            let visibleIds = Set(visible.map(\.id))
+
+            let removed = existingSignals.filter { !visibleIds.contains($0.signalId) }
+            if !removed.isEmpty {
+                mapView.removeAnnotations(removed)
+            }
+
+            for sig in visible {
+                let isSelected = store.selectedSignalId == sig.id
+                let isTracked = store.trackedSignalId == sig.id
+                let showReticle = store.showTargetReticles
+
+                if let existing = existingById[sig.id] {
+                    if abs(existing.coordinate.latitude - sig.latitude) > 0.0001 ||
+                       abs(existing.coordinate.longitude - sig.longitude) > 0.0001 {
+                        existing.coordinate = sig.coordinate
+                    }
+                    let needsRefresh =
+                        existing.signal != sig ||
+                        existing.isSelected != isSelected ||
+                        existing.isTracked != isTracked ||
+                        existing.showReticle != showReticle
+
+                    existing.signal = sig
+                    existing.isSelected = isSelected
+                    existing.isTracked = isTracked
+                    existing.showReticle = showReticle
+
+                    if needsRefresh,
+                       let annView = mapView.view(for: existing) as? HostingSignalAnnotationView {
+                        annView.configure(with: existing, store: store, viewModel: vm)
+                    }
+                } else {
+                    let ann = LiveActionSignalAnnotation(
+                        signal: sig,
+                        isSelected: isSelected,
+                        isTracked: isTracked,
+                        showReticle: showReticle
+                    )
+                    mapView.addAnnotation(ann)
+                }
+            }
+
+            // 2. Sync Orbital Ground Tracks & Active Signal Trails
+            let trailCandidates = visible.filter { sig in
+                sig.trail.count >= 2 && (
+                    sig.kind == .satellite ||
+                    sig.kind == .naturalEvent ||
+                    store.selectedSignalId == sig.id ||
+                    store.trackedSignalId == sig.id
+                )
+            }
+            let trailSignature = trailCandidates.map {
+                "\($0.id):\($0.trail.count):\(Int($0.latitude * 100)):\(Int($0.longitude * 100)):\(store.trackedSignalId == $0.id)"
+            }.joined(separator: "|")
+
+            if trailSignature != lastLiveActionOverlaySignature {
+                lastLiveActionOverlaySignature = trailSignature
+                let oldTrails = mapView.overlays.filter { ($0.title ?? nil)?.hasPrefix("la-trail-") == true }
+                if !oldTrails.isEmpty {
+                    mapView.removeOverlays(oldTrails)
+                }
+                for sig in trailCandidates {
+                    var coords = sig.trail.map(\.clCoordinate)
+                    let poly = MKPolyline(coordinates: &coords, count: coords.count)
+                    let prefix: String
+                    if store.trackedSignalId == sig.id {
+                        prefix = "la-trail-track-"
+                    } else if sig.kind == .satellite {
+                        prefix = "la-trail-sat-"
+                    } else {
+                        prefix = "la-trail-ev-"
+                    }
+                    poly.title = "\(prefix)\(sig.id)"
+                    mapView.addOverlay(poly, level: .aboveRoads)
+                }
+            }
+
+            // 3. Sync Proximity Radar Rings (outer + 50% inner ring)
+            let radarSig: String
+            if store.isProximityRadarEnabled {
+                let anchor = store.proximityAnchor(in: vm)
+                radarSig = String(format: "on:%.3f:%.3f:%.0f:%@", anchor.lat, anchor.lon, store.proximityRadiusKm, store.sensorMode.rawValue)
+            } else {
+                radarSig = "off"
+            }
+
+            if radarSig != lastRadarSignature {
+                lastRadarSignature = radarSig
+                let oldCircles = mapView.overlays.filter { ($0.title ?? nil)?.hasPrefix("la-radar-") == true }
+                if !oldCircles.isEmpty {
+                    mapView.removeOverlays(oldCircles)
+                }
+                if store.isProximityRadarEnabled {
+                    let anchor = store.proximityAnchor(in: vm)
+                    let center = CLLocationCoordinate2D(latitude: anchor.lat, longitude: anchor.lon)
+                    let outer = MKCircle(center: center, radius: store.proximityRadiusKm * 1000.0)
+                    outer.title = "la-radar-outer"
+                    let inner = MKCircle(center: center, radius: store.proximityRadiusKm * 500.0)
+                    inner.title = "la-radar-inner"
+                    mapView.addOverlay(outer, level: .aboveRoads)
+                    mapView.addOverlay(inner, level: .aboveRoads)
+                }
+            }
+        }
+
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            let now = Date()
+            guard now.timeIntervalSince(lastTelemetryUpdate) >= 0.12 else { return }
+            lastTelemetryUpdate = now
+
+            let cam = mapView.camera
+            let center = mapView.centerCoordinate
+            let store = parent.liveActions
+            store.updateCameraTelemetry(
+                lat: center.latitude,
+                lon: center.longitude,
+                altitude: cam.centerCoordinateDistance,
+                heading: cam.heading,
+                pitch: cam.pitch
+            )
+
+            // If live flight tracking is enabled and the user panned > 220 km away, refresh local ADS-B air traffic
+            if store.isLiveTrackingEnabled && store.enabledLayers.contains(.aircraft) && !store.isRefreshing {
+                if let prev = lastAircraftFetchCenter {
+                    let movedKm = LiveActionsStore.haversineKm(
+                        lat1: prev.latitude, lon1: prev.longitude,
+                        lat2: center.latitude, lon2: center.longitude
+                    )
+                    if movedKm > 220 {
+                        lastAircraftFetchCenter = center
+                        Task { await store.refreshAllEnabledLayers() }
+                    }
+                } else {
+                    lastAircraftFetchCenter = center
+                }
+            }
+        }
+
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let sigAnn = annotation as? LiveActionSignalAnnotation {
+                let identifier = "LiveActionSignalAnnotation"
+                let view: HostingSignalAnnotationView
+                if let dequeued = mapView.dequeueReusableAnnotationView(withIdentifier: identifier) as? HostingSignalAnnotationView {
+                    view = dequeued
+                    view.annotation = sigAnn
+                } else {
+                    view = HostingSignalAnnotationView(annotation: sigAnn, reuseIdentifier: identifier)
+                }
+                view.configure(with: sigAnn, store: parent.liveActions, viewModel: parent.viewModel)
+                return view
+            }
+
             guard let nodeAnn = annotation as? OSINTNodeMapAnnotation else { return nil }
             let identifier = "OSINTNodeMapAnnotation"
             let view: HostingNodeAnnotationView
@@ -474,6 +842,38 @@ struct GlobeMapRepresentable: NSViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let tileOverlay = overlay as? MKTileOverlay {
                 return MKTileOverlayRenderer(tileOverlay: tileOverlay)
+            }
+            if let circle = overlay as? MKCircle, let title = circle.title, title.hasPrefix("la-radar-") {
+                let renderer = MKCircleRenderer(circle: circle)
+                let accentNS = NSColor(parent.liveActions.sensorMode.hudAccentColor).usingColorSpace(.sRGB) ?? .cyan
+                if title == "la-radar-outer" {
+                    renderer.fillColor = accentNS.withAlphaComponent(0.08)
+                    renderer.strokeColor = accentNS.withAlphaComponent(0.75)
+                    renderer.lineWidth = 2.0
+                    renderer.lineDashPattern = [8, 5]
+                } else {
+                    renderer.fillColor = .clear
+                    renderer.strokeColor = accentNS.withAlphaComponent(0.35)
+                    renderer.lineWidth = 1.0
+                    renderer.lineDashPattern = [4, 6]
+                }
+                return renderer
+            }
+            if let polyline = overlay as? MKPolyline, !(overlay is MKGeodesicPolyline),
+               let title = polyline.title, title.hasPrefix("la-trail-") {
+                let renderer = MKPolylineRenderer(polyline: polyline)
+                if title.hasPrefix("la-trail-track-") {
+                    renderer.strokeColor = NSColor.systemYellow.withAlphaComponent(0.92)
+                    renderer.lineWidth = 2.6
+                } else if title.hasPrefix("la-trail-sat-") {
+                    renderer.strokeColor = NSColor(srgbRed: 0.72, green: 0.54, blue: 1.0, alpha: 0.62)
+                    renderer.lineWidth = 1.7
+                    renderer.lineDashPattern = [5, 4]
+                } else {
+                    renderer.strokeColor = NSColor.systemOrange.withAlphaComponent(0.75)
+                    renderer.lineWidth = 2.0
+                }
+                return renderer
             }
             if let geodesic = overlay as? MKGeodesicPolyline {
                 let renderer = MKPolylineRenderer(polyline: geodesic)
@@ -579,6 +979,7 @@ final class HostingNodeAnnotationView: MKAnnotationView {
 
 struct GlobeMapView: View {
     @ObservedObject var viewModel: GraphViewModel
+    @ObservedObject private var liveActions = LiveActionsStore.shared
     var trailingHudInset: CGFloat = 0
 
     @State private var placeSearchQuery: String = ""
@@ -593,15 +994,48 @@ struct GlobeMapView: View {
             ZStack {
                 GlobeMapRepresentable(
                     viewModel: viewModel,
+                    liveActions: liveActions,
                     onMapCoordinateClick: { coordinate in
                         handleMapCoordinatePlacement(coordinate)
                     }
                 )
                 .ignoresSafeArea(edges: .bottom)
 
-                // Top HUD: Globe / Map Provider Switcher, Place Search, Click-to-Place & External Maps
+                // Live Actions Sensor Filter (NVG / FLIR / CRT / Noir) — non-interactive
+                if liveActions.isLiveTrackingEnabled {
+                    LiveActionsSensorFilterOverlay(mode: liveActions.sensorMode)
+                        .transition(.opacity)
+                }
+
+                // Live Actions Telemetry HUD & Crosshair — non-interactive
+                if liveActions.isLiveTrackingEnabled && liveActions.showTacticalHud {
+                    LiveActionsHudOverlay(
+                        store: liveActions,
+                        trailingHudInset: trailingHudInset
+                    )
+                    .transition(.opacity)
+                }
+
+                // Top HUD: Globe / Map Provider Switcher, Live Actions Toggle, Place Search & Tools
                 VStack(spacing: 8) {
                     topGlobeHudBar(isCompact: isCompactCanvas)
+
+                    if liveActions.isLiveTrackingEnabled {
+                        LiveActionsControlStrip(
+                            store: liveActions,
+                            viewModel: viewModel,
+                            onNorthUp: {
+                                viewModel.globeHeading = 0
+                                viewModel.globeCameraTrigger &+= 1
+                            },
+                            onToggleObliqueTilt: {
+                                liveActions.isObliqueTilt.toggle()
+                                viewModel.globePitch = liveActions.isObliqueTilt ? 45 : 0
+                                viewModel.globeCameraTrigger &+= 1
+                            }
+                        )
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
 
                     if viewModel.isPlacingNodeLocationOnMap, let selected = viewModel.selectedNode {
                         HStack(spacing: 10) {
@@ -659,9 +1093,38 @@ struct GlobeMapView: View {
                 .padding(.trailing, trailingHudInset)
                 .animation(.spring(duration: 0.25), value: trailingHudInset)
 
-                // Bottom HUD: Filter Legend on Left + View Mode Switcher & Zoom Controls on Bottom Right
-                VStack {
+                // Bottom HUD: Floating Live Actions Telemetry Cards + Filter Legend + View Mode Switcher & Zoom Controls
+                VStack(alignment: .leading, spacing: 10) {
                     Spacer()
+
+                    if liveActions.isLiveTrackingEnabled && (liveActions.selectedSignal != nil || liveActions.isProximityRadarEnabled) {
+                        HStack(alignment: .bottom, spacing: 10) {
+                            if let selectedSig = liveActions.selectedSignal {
+                                LiveActionTelemetryCard(
+                                    signal: selectedSig,
+                                    store: liveActions,
+                                    viewModel: viewModel,
+                                    onPromoted: { msg in
+                                        showTransientStatus(msg)
+                                    }
+                                )
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+
+                            if liveActions.isProximityRadarEnabled && (liveActions.selectedSignal == nil || usableWidth >= 600) {
+                                LiveActionsProximitySweepCard(
+                                    store: liveActions,
+                                    viewModel: viewModel
+                                )
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.trailing, trailingHudInset)
+                    }
+
                     WorkspaceBottomHudBar(
                         viewModel: viewModel,
                         availableWidth: usableWidth
@@ -670,6 +1133,8 @@ struct GlobeMapView: View {
                     .padding(.trailing, trailingHudInset)
                 }
                 .animation(.spring(duration: 0.25), value: trailingHudInset)
+                .animation(.spring(duration: 0.25), value: liveActions.selectedSignalId)
+                .animation(.spring(duration: 0.25), value: liveActions.isProximityRadarEnabled)
             }
             .clipped()
         }
@@ -735,6 +1200,42 @@ struct GlobeMapView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .delayedHoverName("Switch Globe / Map Engine")
+
+            // 1b. Live Actions Tracking Toggle Button (Real-Time Global Feeds, Optics & Telemetry HUD)
+            Button {
+                withAnimation(.spring(duration: 0.26)) {
+                    liveActions.isLiveTrackingEnabled.toggle()
+                }
+            } label: {
+                let activeAccent = liveActions.sensorMode.hudAccentColor
+                HStack(spacing: 5) {
+                    Image(systemName: liveActions.isLiveTrackingEnabled ? "antenna.radiowaves.left.and.right.circle.fill" : "antenna.radiowaves.left.and.right")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(liveActions.isLiveTrackingEnabled ? .black : Color.cyan)
+                    Text("Live Actions")
+                        .font(.caption.weight(.bold))
+                        .lineLimit(1)
+                        .foregroundStyle(liveActions.isLiveTrackingEnabled ? .black : .white)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    liveActions.isLiveTrackingEnabled
+                        ? AnyShapeStyle(activeAccent)
+                        : AnyShapeStyle(.ultraThinMaterial),
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            liveActions.isLiveTrackingEnabled ? activeAccent : Color.cyan.opacity(0.45),
+                            lineWidth: 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: true)
+            .delayedHoverName("Toggle Live Actions Tracking Mode")
 
             // 2. Place / Coordinate Search & Pin Bar
             HStack(spacing: 6) {
