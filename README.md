@@ -17,9 +17,9 @@
 <p>
   <a href="https://github.com/Shaudars/retehic/stargazers"><img src="https://img.shields.io/github/stars/Shaudars/retehic?style=flat-square&color=4fe3ff" alt="GitHub stars" /></a>
   <img src="https://img.shields.io/badge/platform-macOS%2014%2B-1e293b?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
-  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-1e293b?style=flat-square" alt="Windows 10/11" />
-  <img src="https://img.shields.io/badge/swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
-  <img src="https://img.shields.io/badge/dependencies-zero-22c55e?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-1e293b?style=flat-square&logo=windows&logoColor=white" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/macOS-Swift%205.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
+  <img src="https://img.shields.io/badge/Windows-Tauri%202%20%2F%20Rust-FFC131?style=flat-square&logo=tauri&logoColor=black" alt="Tauri 2 / Rust" />
   <img src="https://img.shields.io/badge/storage-local%20JSON-38bdf8?style=flat-square" alt="Local JSON" />
 </p>
 
@@ -46,23 +46,23 @@
 
 ## Why retehic
 
-Open-source intelligence work usually ends up scattered across browser tabs, spreadsheets, note apps, and map pins. **retehic** brings link analysis, visual evidence, and 3D geospatial context into a single native macOS workspace built directly with **SwiftUI**, **AppKit**, and **MapKit**.
+Open-source intelligence work usually ends up scattered across browser tabs, spreadsheets, note apps, and map pins. **retehic** brings link analysis, visual evidence, and 3D geospatial context into a single fast desktop workspace—built natively with **SwiftUI, AppKit, and MapKit** on macOS and **Tauri 2 (Rust + WebView2)** on Windows.
 
-> Zero third-party dependencies. Zero cloud accounts. Every investigation lives in a self-contained `.json` file you control.
+> Zero cloud accounts. No Electron bloat. Every investigation lives in a self-contained `.osint.json` archive that opens identically on macOS and Windows.
 
 <table>
 <tr>
 <td width="33%" valign="top">
-<strong>Native &amp; Lightweight</strong><br />
-<sub>Built with pure Swift and Apple system frameworks. No Electron, no background daemons, no package bloat—launches straight into a dark-mode desktop canvas.</sub>
+<strong>Lightweight &amp; Fast</strong><br />
+<sub>Zero third-party dependencies on macOS (pure Swift) and zero runtime npm dependencies on Windows (Tauri 2 + Rust with vendored assets)—launches straight into a dark-mode canvas.</sub>
 </td>
 <td width="33%" valign="top">
 <strong>Dual 2D + 3D Workspace</strong><br />
-<sub>Move seamlessly between a live force-directed link graph and an interactive 3D Earth globe with geodesic arcs connecting geotagged entities.</sub>
+<sub>Move seamlessly between a live force-directed link graph and an interactive 3D Earth globe / street map with geodesic arcs connecting geotagged entities.</sub>
 </td>
 <td width="33%" valign="top">
-<strong>Local-First &amp; Portable</strong><br />
-<sub>Export entire cases—nodes, edges, grouped clusters, coordinates, and embedded image galleries—into one portable JSON archive.</sub>
+<strong>Local-First &amp; Cross-Platform</strong><br />
+<sub>Export entire cases—nodes, edges, grouped clusters, coordinates, and embedded image galleries—into one portable JSON file interchangeable between macOS and Windows.</sub>
 </td>
 </tr>
 </table>
@@ -75,27 +75,34 @@ Open-source intelligence work usually ends up scattered across browser tabs, spr
 | :--- | :--- | :--- |
 | **macOS 14+** (Apple Silicon) | [`retehic-macos-apple-silicon.zip`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-macos-apple-silicon.zip) | Unzip and move `retehic.app` to Applications. The app is not notarized, so allow it in **System Settings → Privacy & Security → Open Anyway**. |
 | **Windows 10/11** installer | [`retehic-windows-setup.exe`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-windows-setup.exe) | Not code-signed: in SmartScreen choose **More info → Run anyway**. |
-| **Windows 10/11** portable | [`retehic-windows-portable.exe`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-windows-portable.exe) | Same as above; runs without installing. |
+| **Windows 10/11** portable | [`retehic-windows-portable.exe`](https://github.com/Shaudars/retehic/releases/latest/download/retehic-windows-portable.exe) | Same as above; runs directly without installing. |
 
-All versions are listed on the [Releases page](https://github.com/Shaudars/retehic/releases).
+All builds are listed on the [Releases page](https://github.com/Shaudars/retehic/releases).
 
-The Windows edition is a separate implementation (Tauri) that lives in [`windows/`](windows/). Case files are interchangeable between the two, but Windows does not yet have **Live Actions Tracking** and uses different map providers. See [`windows/README.md`](windows/README.md) for the differences.
+### macOS vs. Windows Editions
+
+Both editions share the exact same `.osint.json` case format and core investigation workflow:
+
+| Feature | macOS (`Sources/OSINTCanva/`) | Windows ([`windows/`](windows/)) |
+| :--- | :--- | :--- |
+| **Stack** | Native Swift 5.9+, SwiftUI, AppKit, MapKit (zero dependencies) | Tauri 2 (Rust + WebView2) + plain HTML/JS (no bundler, vendored libs) |
+| **2D Graph, Groups, Folders & Media Galleries** | Full support | Full support |
+| **3D Globe & Map Providers** | Apple 3D Globe (*Hybrid*, *Standard*, *Satellite*) + OpenStreetMap | Offline 3D Orthographic Globe (`d3-geo`) + OpenStreetMap + Esri Satellite (`Leaflet`) |
+| **Live Actions Tracking & Public Camera Viewer** | Included (9 keyless global feeds + live camera viewer) | Not yet ported |
+| **OSINT Search Engine & Dork Matrix** | Included | Included |
+| **Keyboard Shortcuts** | `⌘` (`Cmd`) shortcuts | `Ctrl` shortcuts (`Ctrl+S`, `Ctrl+O`, `Ctrl+K`, `Ctrl+F`) |
+
+See [`windows/README.md`](windows/README.md) for detailed notes on the Windows implementation.
 
 ---
 
 ## Quick Start
 
-The steps below build the macOS app from source. For Windows, see [`windows/README.md`](windows/README.md).
+### macOS (Build from Source)
 
-### Requirements
+**Requirements:** macOS 14.0 (Sonoma) or later, Swift 5.9+ (Xcode or Command Line Tools), Apple Silicon (`arm64`) for `./build.sh` (or any macOS architecture via Swift Package Manager).
 
-- **macOS 14.0 (Sonoma)** or later
-- **Swift 5.9+** (Xcode or macOS Command Line Tools)
-- **Apple Silicon (`arm64`)** for the default `./build.sh` script (or any macOS architecture via Swift Package Manager)
-
-### Option 1: Build the Native `.app` Bundle *(Recommended)*
-
-Compiles the Swift sources with `-O`, renders and packages the Dark Mode macOS icon from `OSINTcanva.icon`, and produces a standalone `retehic.app`:
+**Option 1 — Build the standalone `.app` bundle *(Recommended)*:**
 
 ```zsh
 git clone https://github.com/Shaudars/retehic.git
@@ -105,12 +112,36 @@ chmod +x build.sh
 open retehic.app
 ```
 
-### Option 2: Run with Swift Package Manager
+**Option 2 — Run with Swift Package Manager:**
 
 ```zsh
 git clone https://github.com/Shaudars/retehic.git
 cd retehic
 swift run
+```
+
+### Windows (Build from Source)
+
+**Requirements:** Windows 10/11, [Node.js 20+](https://nodejs.org), [Rust](https://rustup.rs) (MSVC toolchain), and WebView2 runtime (built into Windows 11).
+
+```powershell
+git clone https://github.com/Shaudars/retehic.git
+cd retehic\windows
+npm install
+npx tauri build
+```
+
+- Installer output: `windows\src-tauri\target\release\bundle\nsis\`
+- Portable executable: `windows\src-tauri\target\release\retehic.exe`
+- Development live window: `npx tauri dev` (or `npm run serve` to preview `src/` in a browser at `http://localhost:8080`)
+
+### CI & Automated Releases
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) automatically verifies both the **macOS** (`macos-15`) and **Windows** (`windows-latest`) builds on pushes to `main` and via manual **Actions → Build and release → Run workflow** dispatch. Pushing a version tag publishes all release artifacts automatically:
+
+```zsh
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
 ---
@@ -125,10 +156,10 @@ swift run
 
 ### 3D Globe & Geospatial Intelligence
 - **Instant View Switching** — Flip between the **2D Graph Canvas** and **3D Globe / Street Map** from the sidebar pill or floating HUD while keeping selection synchronized.
-- **Multiple Map Providers** — Switch on the fly between **Apple 3D Globe** (*Hybrid*, *Standard*, *Satellite*) and **OpenStreetMap (OSM)** tile overlays.
+- **Multiple Map Providers** — Switch on the fly between **Apple 3D Globe** (*Hybrid*, *Standard*, *Satellite*) and **OpenStreetMap (OSM)** on macOS, or **Offline 3D Orthographic Globe**, **OpenStreetMap**, and **Esri Satellite** on Windows.
 - **Geodesic Link Arcs** — Automatically plots entities with explicit `latitude`/`longitude` coordinates, parsed coordinate metadata (`coord`, `lat`, `gps`, `loc`), or known place names, drawing curved geodesic links between connected nodes.
-- **Crosshair Placement & Handoff** — Click directly on the map to pin a node's coordinates, fly smoothly to street level, or hand off coordinates to **Apple Maps**, **Google Maps**, or **OpenStreetMap**.
-- **Live Actions Tracking** — Activate real-time keyless global telemetry feeds (public traffic & city cameras, flights, orbital stations, seismic events, and natural hazards), proximity radar sweeps, a live public camera viewer, and one-click signal/snapshot capture directly on the 3D globe.
+- **Crosshair Placement & Handoff** — Click directly on the map to pin a node's coordinates, fly smoothly to street level, or hand off coordinates to **Google Maps**, **OpenStreetMap**, or **Apple Maps** (macOS).
+- **Live Actions Tracking *(macOS)*** — Activate real-time keyless global telemetry feeds (public traffic & city cameras, flights, orbital stations, seismic events, and natural hazards), proximity radar sweeps, a live public camera viewer, and one-click signal/snapshot capture directly on the 3D globe.
 
 ### Directory, Adaptive Inspector & Portability
 - **Investigation Directory** — Live counters (nodes, links, geotagged entities), full-text search across labels/notes/metadata/members, category & geotag filter chips, and multi-mode sorting (*Category*, *Name A–Z*, *Most Linked*, *Geotagged First*).
@@ -138,6 +169,9 @@ swift run
 ---
 
 ## Live Actions Tracking
+
+> [!NOTE]
+> **Live Actions Tracking** and the **Live Public Camera Viewer** are currently available in the **macOS** edition and have not yet been ported to the Windows edition.
 
 Toggle **Live Actions** in the 3D Globe toolbar to overlay real-time, keyless public telemetry feeds and live public cameras directly onto your geospatial investigation:
 
@@ -268,7 +302,9 @@ Launch the dedicated **OSINT Search Engine** window from the toolbar to pivot st
 
 ## Architecture
 
-Everything lives in a compact, dependency-free Swift target under `Sources/OSINTCanva/`:
+### macOS Edition (`Sources/OSINTCanva/`)
+
+A compact, dependency-free Swift target built on Apple system frameworks:
 
 | Module | Responsibility |
 | :--- | :--- |
@@ -285,6 +321,19 @@ Everything lives in a compact, dependency-free Swift target under `Sources/OSINT
 | `AppIconRenderer.swift` | Programmatic Dark Mode macOS squircle iconset generator from `OSINTcanva.icon` |
 | `DelayedHoverName.swift` | Delayed inline toolbar hover label helpers |
 
+### Windows Edition (`windows/`)
+
+A lightweight **Tauri 2** (Rust + WebView2) shell wrapping a bundler-free HTML/CSS/JS frontend with hardened `.osint.json` import sanitization and vendored offline map libraries:
+
+| Module | Responsibility |
+| :--- | :--- |
+| `src-tauri/src/lib.rs` | Thin Rust backend exposing native file dialog, browser opener, and `read_text_file` / `write_text_file` commands |
+| `src/js/model.js` & `store.js` | Cross-platform `.osint.json` schema, sanitized import parser, physics simulation, and shared reactive state |
+| `src/js/graphview.js` | 2D interactive force-directed link canvas, grouping, dragging, and hover highlighting |
+| `src/js/globeview.js` | Offline orthographic 3D globe (`d3-geo` + `countries-110m.json`), OpenStreetMap & Esri Satellite (`Leaflet`), and geodesic links |
+| `src/js/sidebar.js` & `inspector.js` | Investigation directory, search/filter/sort controls, adaptive Inspector drawer, and evidence media galleries |
+| `src/js/search.js` & `io.js` | OSINT Search Engine dork matrix, graph correlation, and native/browser JSON export & import |
+
 <details>
 <summary><strong>Repository Layout</strong></summary>
 <br />
@@ -292,29 +341,43 @@ Everything lives in a compact, dependency-free Swift target under `Sources/OSINT
 ```text
 retehic/
 ├── Package.swift                             # Swift Package Manager manifest (macOS 14+)
-├── build.sh                                  # Native .app bundle & icon build script
-├── windows/                                  # Windows edition (Tauri), see windows/README.md
-├── .github/workflows/build.yml               # Builds both apps; a v* tag publishes a release
+├── build.sh                                  # Native macOS .app bundle & icon build script
+├── .github/workflows/build.yml               # CI builds (macOS + Windows) & v* GitHub Releases
 ├── docs/
 │   └── logo.png                              # Rendered macOS Dark Mode app icon
 ├── OSINTcanva.icon/                          # Icon source assets & metadata
 ├── retehic.app/
 │   └── Contents/
 │       └── Info.plist                        # macOS app bundle manifest
-└── Sources/
-    └── OSINTCanva/
-        ├── OSINTCanvaApp.swift
-        ├── Models.swift
-        ├── GraphViewModel.swift
-        ├── ContentView.swift
-        ├── GraphCanvasView.swift
-        ├── GlobeMapView.swift
-        ├── LiveActionsEngine.swift
-        ├── LiveActionsOverlaysView.swift
-        ├── InspectorSidebarView.swift
-        ├── SearchEngineWindowView.swift
-        ├── AppIconRenderer.swift
-        └── DelayedHoverName.swift
+├── Sources/
+│   └── OSINTCanva/
+│       ├── OSINTCanvaApp.swift
+│       ├── Models.swift
+│       ├── GraphViewModel.swift
+│       ├── ContentView.swift
+│       ├── GraphCanvasView.swift
+│       ├── GlobeMapView.swift
+│       ├── LiveActionsEngine.swift
+│       ├── LiveActionsOverlaysView.swift
+│       ├── InspectorSidebarView.swift
+│       ├── SearchEngineWindowView.swift
+│       ├── AppIconRenderer.swift
+│       └── DelayedHoverName.swift
+└── windows/                                  # Windows edition (Tauri 2 + Rust + WebView2)
+    ├── README.md                             # Windows build instructions & platform differences
+    ├── package.json                          # Tauri CLI & local preview script
+    ├── scripts/serve.mjs                     # Local HTTP dev server for browser preview
+    ├── src-tauri/
+    │   ├── Cargo.toml                        # Rust Tauri 2 dependencies
+    │   ├── tauri.conf.json                   # Window, security & NSIS installer config
+    │   └── src/
+    │       ├── main.rs
+    │       └── lib.rs                        # Native file I/O & dialog commands
+    └── src/
+        ├── index.html                        # CSP-hardened app shell
+        ├── style.css
+        ├── js/                               # model, store, graphview, globeview, inspector, sidebar, search, io, ui, main
+        └── vendor/                           # Vendored d3-geo, topojson-client, Leaflet, countries-110m.json
 ```
 
 </details>
