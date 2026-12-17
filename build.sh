@@ -1,0 +1,38 @@
+#!/bin/zsh
+set -euo pipefail
+
+SCRIPT_DIR="${0:A:h}"
+APP_BUNDLE="$SCRIPT_DIR/retehic.app"
+APP_MACOS_DIR="$APP_BUNDLE/Contents/MacOS"
+APP_RESOURCES_DIR="$APP_BUNDLE/Contents/Resources"
+mkdir -p "$APP_MACOS_DIR" "$APP_RESOURCES_DIR"
+
+# Remove legacy bundle if present
+if [[ -d "$SCRIPT_DIR/OSINTCanva.app" ]]; then
+  rm -rf "$SCRIPT_DIR/OSINTCanva.app"
+fi
+
+SDK_PATH="/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+
+echo "Building retehic..."
+swiftc \
+  -sdk "$SDK_PATH" \
+  -target arm64-apple-macosx14.0 \
+  -module-cache-path /tmp/swift-module-cache \
+  -parse-as-library \
+  -O \
+  "$SCRIPT_DIR"/Sources/OSINTCanva/*.swift \
+  -o "$APP_MACOS_DIR/retehic"
+
+if [[ -d "$SCRIPT_DIR/OSINTcanva.icon" ]]; then
+  echo "Packaging Dark Mode app icon from OSINTcanva.icon..."
+  rm -rf "$APP_RESOURCES_DIR/OSINTcanva.icon"
+  cp -R "$SCRIPT_DIR/OSINTcanva.icon" "$APP_RESOURCES_DIR/OSINTcanva.icon"
+
+  ICONSET_TMP="/tmp/retehic.iconset"
+  "$APP_MACOS_DIR/retehic" --generate-icon "$ICONSET_TMP" "$APP_BUNDLE"
+  /usr/bin/iconutil -c icns "$ICONSET_TMP" -o "$APP_RESOURCES_DIR/AppIcon.icns" 2>/dev/null || true
+  touch "$APP_BUNDLE"
+fi
+
+echo "Built successfully: $APP_BUNDLE"
