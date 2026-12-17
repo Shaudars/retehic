@@ -2,39 +2,10 @@ import Foundation
 import SwiftUI
 import CoreLocation
 
-// MARK: - Live Actions Tracking Sensor & Signal Models
-
-enum LiveActionsSensorMode: String, CaseIterable, Identifiable {
-    case standard = "Optical"
-    case nvg = "NVG"
-    case flir = "FLIR"
-    case crt = "CRT"
-    case noir = "Noir"
-
-    var id: String { rawValue }
-
-    var systemIcon: String {
-        switch self {
-        case .standard: return "eye.fill"
-        case .nvg: return "moon.stars.fill"
-        case .flir: return "flame.fill"
-        case .crt: return "tv"
-        case .noir: return "circle.lefthalf.filled"
-        }
-    }
-
-    var hudAccentColor: Color {
-        switch self {
-        case .standard: return Color.cyan
-        case .nvg: return Color(red: 0.28, green: 0.98, blue: 0.42)
-        case .flir: return Color(red: 1.0, green: 0.56, blue: 0.14)
-        case .crt: return Color(red: 0.30, green: 0.92, blue: 0.85)
-        case .noir: return Color(white: 0.90)
-        }
-    }
-}
+// MARK: - Live Actions Tracking Signal & Public Camera Models
 
 enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable {
+    case camera = "Cameras"
     case aircraft = "Flights"
     case satellite = "Satellites"
     case earthquake = "Quakes"
@@ -44,6 +15,7 @@ enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable {
 
     var systemIcon: String {
         switch self {
+        case .camera: return "video.fill"
         case .aircraft: return "airplane"
         case .satellite: return "dot.radiowaves.left.and.right"
         case .earthquake: return "waveform.path.ecg"
@@ -53,6 +25,7 @@ enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable {
 
     var accentColor: Color {
         switch self {
+        case .camera: return Color(red: 0.22, green: 0.92, blue: 0.62)
         case .aircraft: return Color(red: 0.35, green: 0.86, blue: 1.0)
         case .satellite: return Color(red: 0.72, green: 0.54, blue: 1.0)
         case .earthquake: return Color(red: 1.0, green: 0.42, blue: 0.34)
@@ -62,11 +35,29 @@ enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable {
 
     var suggestedNodeType: NodeType {
         switch self {
+        case .camera: return .place
         case .aircraft: return .event
         case .satellite: return .custom
         case .earthquake, .naturalEvent: return .event
         }
     }
+}
+
+struct PublicCameraHub: Identifiable {
+    let id: String
+    let name: String
+    let subtitle: String
+    let latitude: Double
+    let longitude: Double
+    let cameraDistance: Double
+
+    static let presets: [PublicCameraHub] = [
+        PublicCameraHub(id: "london", name: "London, UK", subtitle: "TfL JamCams (JPEG + MP4)", latitude: 51.5074, longitude: -0.1278, cameraDistance: 35_000),
+        PublicCameraHub(id: "helsinki", name: "Helsinki, Finland", subtitle: "Fintraffic Road & Weather Cams", latitude: 60.1699, longitude: 24.9384, cameraDistance: 45_000),
+        PublicCameraHub(id: "sf", name: "San Francisco Bay, US", subtitle: "Caltrans D04 Highway CCTV", latitude: 37.7749, longitude: -122.3400, cameraDistance: 48_000),
+        PublicCameraHub(id: "austin", name: "Austin, Texas", subtitle: "Austin Mobility Roadway Cams", latitude: 30.2672, longitude: -97.7431, cameraDistance: 35_000),
+        PublicCameraHub(id: "singapore", name: "Singapore", subtitle: "LTA Full-HD Expressway Cams", latitude: 1.3521, longitude: 103.8198, cameraDistance: 42_000)
+    ]
 }
 
 enum FeedHealth: Equatable {
@@ -107,6 +98,51 @@ struct LiveActionSignal: Identifiable, Equatable {
     let metadata: [MetadataEntry]
     let trail: [LiveActionCoordinate]
     let externalURL: String?
+    let imageURL: String?
+    let videoURL: String?
+    let regionTag: String?
+
+    init(
+        id: String,
+        kind: LiveActionSignalKind,
+        title: String,
+        subtitle: String,
+        latitude: Double,
+        longitude: Double,
+        altitudeMeters: Double?,
+        headingDegrees: Double?,
+        speedKnots: Double?,
+        magnitude: Double?,
+        timestamp: Date,
+        sourceName: String,
+        isAlert: Bool,
+        metadata: [MetadataEntry],
+        trail: [LiveActionCoordinate],
+        externalURL: String?,
+        imageURL: String? = nil,
+        videoURL: String? = nil,
+        regionTag: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.subtitle = subtitle
+        self.latitude = latitude
+        self.longitude = longitude
+        self.altitudeMeters = altitudeMeters
+        self.headingDegrees = headingDegrees
+        self.speedKnots = speedKnots
+        self.magnitude = magnitude
+        self.timestamp = timestamp
+        self.sourceName = sourceName
+        self.isAlert = isAlert
+        self.metadata = metadata
+        self.trail = trail
+        self.externalURL = externalURL
+        self.imageURL = imageURL
+        self.videoURL = videoURL
+        self.regionTag = regionTag
+    }
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
@@ -118,6 +154,7 @@ struct LiveActionSignal: Identifiable, Equatable {
 @MainActor
 final class LiveActionsStore: ObservableObject {
     static let shared = LiveActionsStore()
+    static let hudAccentColor: Color = Color.cyan
 
     // Core Mode & Visuals
     @Published var isLiveTrackingEnabled: Bool = false {
@@ -126,27 +163,33 @@ final class LiveActionsStore: ObservableObject {
                 startLiveFeedLoop()
             } else {
                 stopLiveFeedLoop()
-                isAutoOrbiting = false
                 trackedSignalId = nil
                 selectedSignalId = nil
+                isCameraViewerExpanded = false
             }
         }
     }
-    @Published var sensorMode: LiveActionsSensorMode = .standard
     @Published var showTacticalHud: Bool = true
     @Published var showTargetReticles: Bool = true
     @Published var isObliqueTilt: Bool = false
-    @Published var isAutoOrbiting: Bool = false
+    @Published var isCameraViewerExpanded: Bool = false
 
     // Live Signal Layers
-    @Published var enabledLayers: Set<LiveActionSignalKind> = [.aircraft, .satellite, .earthquake, .naturalEvent]
+    @Published var enabledLayers: Set<LiveActionSignalKind> = [.camera, .aircraft, .satellite, .earthquake, .naturalEvent]
     @Published var signals: [LiveActionSignal] = []
     @Published var layerHealth: [LiveActionSignalKind: FeedHealth] = [:]
     @Published var lastRefreshDate: Date? = nil
     @Published var isRefreshing: Bool = false
+    @Published var totalCachedCameraCount: Int = 0
 
     // Selection, Tracking & Proximity Radar
-    @Published var selectedSignalId: String? = nil
+    @Published var selectedSignalId: String? = nil {
+        didSet {
+            if selectedSignal?.kind != .camera {
+                isCameraViewerExpanded = false
+            }
+        }
+    }
     @Published var trackedSignalId: String? = nil
     @Published var isProximityRadarEnabled: Bool = false
     @Published var proximityRadiusKm: Double = 250
@@ -161,14 +204,16 @@ final class LiveActionsStore: ObservableObject {
     // Internal state
     private var refreshTask: Task<Void, Never>? = nil
     private var historyTrails: [String: [LiveActionCoordinate]] = [:]
-    private let session: URLSession
+    private var cachedCameraCatalog: [LiveActionSignal] = []
+    private var cameraCatalogFetchedAt: Date? = nil
+    let session: URLSession
 
     static let radiusPresetsKm: [Double] = [25, 50, 100, 250, 500, 1000]
 
     private init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
-        config.timeoutIntervalForResource = 15
+        config.timeoutIntervalForResource = 16
         config.httpAdditionalHeaders = [
             "User-Agent": "retehic-osint-macos/1.0"
         ]
@@ -224,6 +269,9 @@ final class LiveActionsStore: ObservableObject {
         viewModel.globeFocusLat = signal.latitude
         viewModel.globeFocusLon = signal.longitude
         switch signal.kind {
+        case .camera:
+            viewModel.globeCameraDistance = closeUp ? 2_200 : 18_000
+            viewModel.globePitch = isObliqueTilt ? 48 : 32
         case .aircraft:
             viewModel.globeCameraDistance = closeUp ? 95_000 : 380_000
             viewModel.globePitch = isObliqueTilt ? 48 : 30
@@ -237,6 +285,59 @@ final class LiveActionsStore: ObservableObject {
         viewModel.globeCameraTrigger &+= 1
     }
 
+    func jumpToCameraHub(_ hub: PublicCameraHub, in viewModel: GraphViewModel) {
+        if !enabledLayers.contains(.camera) {
+            enabledLayers.insert(.camera)
+        }
+        cameraLat = hub.latitude
+        cameraLon = hub.longitude
+        viewModel.globeFocusLat = hub.latitude
+        viewModel.globeFocusLon = hub.longitude
+        viewModel.globeCameraDistance = hub.cameraDistance
+        viewModel.globePitch = isObliqueTilt ? 45 : 22
+        viewModel.globeCameraTrigger &+= 1
+
+        if !cachedCameraCatalog.isEmpty {
+            updateVisibleCamerasForCurrentViewport()
+            // Select the closest camera in the chosen hub so the viewer opens immediately
+            if let closest = signals
+                .filter({ $0.kind == .camera })
+                .min(by: {
+                    Self.haversineKm(lat1: hub.latitude, lon1: hub.longitude, lat2: $0.latitude, lon2: $0.longitude)
+                    < Self.haversineKm(lat1: hub.latitude, lon1: hub.longitude, lat2: $1.latitude, lon2: $1.longitude)
+                }) {
+                selectedSignalId = closest.id
+            }
+        } else {
+            Task {
+                await refreshSingleLayer(.camera)
+                if let closest = signals
+                    .filter({ $0.kind == .camera })
+                    .min(by: {
+                        Self.haversineKm(lat1: hub.latitude, lon1: hub.longitude, lat2: $0.latitude, lon2: $0.longitude)
+                        < Self.haversineKm(lat1: hub.latitude, lon1: hub.longitude, lat2: $1.latitude, lon2: $1.longitude)
+                    }) {
+                    selectedSignalId = closest.id
+                }
+            }
+        }
+    }
+
+    func selectAdjacentCamera(offset: Int, in viewModel: GraphViewModel) {
+        let cams = signals.filter { $0.kind == .camera }
+        guard !cams.isEmpty else { return }
+        if let currentId = selectedSignalId,
+           let idx = cams.firstIndex(where: { $0.id == currentId }) {
+            let nextIdx = (idx + offset + cams.count) % cams.count
+            let nextCam = cams[nextIdx]
+            selectedSignalId = nextCam.id
+            focusCamera(on: nextCam, closeUp: false, in: viewModel)
+        } else {
+            selectedSignalId = cams[0].id
+            focusCamera(on: cams[0], closeUp: false, in: viewModel)
+        }
+    }
+
     func updateCameraTelemetry(lat: Double, lon: Double, altitude: Double, heading: Double, pitch: Double) {
         guard CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lon)) else { return }
         cameraLat = lat
@@ -244,6 +345,16 @@ final class LiveActionsStore: ObservableObject {
         cameraAltitudeMeters = max(100, altitude)
         cameraHeading = heading
         cameraPitch = pitch
+    }
+
+    /// Re-ranks visible public cameras instantaneously from the in-memory catalog whenever the user pans across regions.
+    func updateVisibleCamerasForCurrentViewport() {
+        guard enabledLayers.contains(.camera), !cachedCameraCatalog.isEmpty else { return }
+        let selected = selectViewportCameras(from: cachedCameraCatalog, centerLat: cameraLat, centerLon: cameraLon)
+        var nonCameras = signals.filter { $0.kind != .camera }
+        nonCameras.insert(contentsOf: selected, at: 0)
+        signals = nonCameras
+        layerHealth[.camera] = .live(selected.count)
     }
 
     // MARK: - Proximity Radar Helpers
@@ -279,10 +390,14 @@ final class LiveActionsStore: ObservableObject {
         return (selected.label, km)
     }
 
-    // MARK: - 1-Click Promote Live Signal into Investigation Graph
+    // MARK: - 1-Click Promote Live Signal (and Optional Camera Snapshot) into Investigation Graph
 
     @discardableResult
-    func promoteSignalToGraph(_ signal: LiveActionSignal, in viewModel: GraphViewModel) -> OSINTNode {
+    func promoteSignalToGraph(
+        _ signal: LiveActionSignal,
+        in viewModel: GraphViewModel,
+        capturedImageData: Data? = nil
+    ) -> OSINTNode {
         var meta = signal.metadata
         meta.append(MetadataEntry(key: "Signal Feed", value: signal.sourceName))
         meta.append(MetadataEntry(key: "Coordinates", value: String(format: "%.4f, %.4f", signal.latitude, signal.longitude)))
@@ -292,19 +407,25 @@ final class LiveActionsStore: ObservableObject {
         if let speed = signal.speedKnots {
             meta.append(MetadataEntry(key: "Speed", value: "\(Int(speed)) kt"))
         }
+        if let img = signal.imageURL, !img.isEmpty {
+            meta.append(MetadataEntry(key: "Live Snapshot URL", value: img))
+        }
+        if let vid = signal.videoURL, !vid.isEmpty {
+            meta.append(MetadataEntry(key: "Live Video URL", value: vid))
+        }
         if let url = signal.externalURL, !url.isEmpty {
             meta.append(MetadataEntry(key: "Reference URL", value: url))
         }
 
         let df = ISO8601DateFormatter()
-        let notes = "Captured via Live Actions Tracking (\(signal.sourceName)) at \(df.string(from: signal.timestamp)). \(signal.subtitle)."
+        let notes = "Captured via Live Actions Tracking (\(signal.sourceName)) at \(df.string(from: Date())). \(signal.subtitle)."
 
         let created = viewModel.addNode(
             type: signal.kind.suggestedNodeType,
             label: signal.title,
             subtitle: "\(signal.kind.rawValue) • \(signal.subtitle)",
             attachTo: viewModel.selectedNodeId,
-            relationship: "detected signal"
+            relationship: signal.kind == .camera ? "monitored camera" : "detected signal"
         )
 
         if let idx = viewModel.graph.nodes.firstIndex(where: { $0.id == created.id }) {
@@ -312,7 +433,18 @@ final class LiveActionsStore: ObservableObject {
             viewModel.graph.nodes[idx].metadata = meta
             viewModel.graph.nodes[idx].latitude = signal.latitude
             viewModel.graph.nodes[idx].longitude = signal.longitude
-            viewModel.graph.nodes[idx].locationName = signal.subtitle
+            viewModel.graph.nodes[idx].locationName = signal.regionTag ?? signal.subtitle
+
+            if let imgData = capturedImageData {
+                let timeFmt = DateFormatter()
+                timeFmt.timeZone = TimeZone(secondsFromGMT: 0)
+                timeFmt.dateFormat = "yyyy-MM-dd HH:mm'Z'"
+                let picTitle = "\(signal.title) (\(timeFmt.string(from: Date())))"
+                viewModel.graph.nodes[idx].pictures.insert(
+                    NodePicture(title: picTitle, imageData: imgData),
+                    at: 0
+                )
+            }
             return viewModel.graph.nodes[idx]
         }
         return created
@@ -338,7 +470,7 @@ final class LiveActionsStore: ObservableObject {
         refreshTask = nil
     }
 
-    func refreshAllEnabledLayers() async {
+    func refreshAllEnabledLayers(forceReloadCameras: Bool = false) async {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
@@ -351,6 +483,8 @@ final class LiveActionsStore: ObservableObject {
             layerHealth[kind] = .loading
         }
 
+        async let cameraResult: (LiveActionSignalKind, [LiveActionSignal], String?)? = active.contains(.camera)
+            ? fetchPublicCameras(centerLat: anchorLat, centerLon: anchorLon, forceReload: forceReloadCameras) : nil
         async let aircraftResult: (LiveActionSignalKind, [LiveActionSignal], String?)? = active.contains(.aircraft)
             ? fetchAircraft(centerLat: anchorLat, centerLon: anchorLon) : nil
         async let satelliteResult: (LiveActionSignalKind, [LiveActionSignal], String?)? = active.contains(.satellite)
@@ -360,7 +494,7 @@ final class LiveActionsStore: ObservableObject {
         async let eventResult: (LiveActionSignalKind, [LiveActionSignal], String?)? = active.contains(.naturalEvent)
             ? fetchNaturalEvents() : nil
 
-        let results = await [aircraftResult, satelliteResult, quakeResult, eventResult].compactMap { $0 }
+        let results = await [cameraResult, aircraftResult, satelliteResult, quakeResult, eventResult].compactMap { $0 }
 
         var nextByKind: [LiveActionSignalKind: [LiveActionSignal]] = [:]
         for existing in signals {
@@ -397,6 +531,8 @@ final class LiveActionsStore: ObservableObject {
         layerHealth[kind] = .loading
         let result: (LiveActionSignalKind, [LiveActionSignal], String?)
         switch kind {
+        case .camera:
+            result = await fetchPublicCameras(centerLat: cameraLat, centerLon: cameraLon, forceReload: false)
         case .aircraft:
             result = await fetchAircraft(centerLat: cameraLat, centerLon: cameraLon)
         case .satellite:
@@ -416,6 +552,431 @@ final class LiveActionsStore: ObservableObject {
         signals.append(contentsOf: result.1)
         layerHealth[kind] = .live(result.1.count)
         lastRefreshDate = Date()
+    }
+
+    // MARK: - 0. Public Live Traffic & City Cameras (5 Keyless Government Open-Data Feeds)
+
+    private func fetchPublicCameras(centerLat: Double, centerLon: Double, forceReload: Bool) async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
+        let now = Date()
+        let cacheIsFresh = !forceReload
+            && !cachedCameraCatalog.isEmpty
+            && (cameraCatalogFetchedAt.map { now.timeIntervalSince($0) < 600 } ?? false)
+
+        if !cacheIsFresh {
+            async let fi = fetchDigitrafficFinlandCameras()
+            async let tfl = fetchTfLLondonCameras()
+            async let ca = fetchCaltransBayAreaCameras()
+            async let au = fetchAustinCameras()
+            async let sg = fetchSingaporeCameras()
+
+            let combined = await fi + tfl + ca + au + sg
+            if !combined.isEmpty {
+                cachedCameraCatalog = combined
+                cameraCatalogFetchedAt = now
+                totalCachedCameraCount = combined.count
+            }
+        }
+
+        guard !cachedCameraCatalog.isEmpty else {
+            return (.camera, [], "Public camera feeds unavailable")
+        }
+
+        let selected = selectViewportCameras(from: cachedCameraCatalog, centerLat: centerLat, centerLon: centerLon)
+        return (.camera, selected, nil)
+    }
+
+    /// Selects a balanced set of ~75 public cameras: closest 45 to the user's current map center
+    /// PLUS at least 6 representative cameras from each global region so all hubs stay discoverable on the 3D globe.
+    private func selectViewportCameras(from catalog: [LiveActionSignal], centerLat: Double, centerLon: Double) -> [LiveActionSignal] {
+        var chosen: [LiveActionSignal] = []
+        var chosenIds = Set<String>()
+
+        // Preserve currently selected camera if active
+        if let selId = selectedSignalId,
+           let selCam = catalog.first(where: { $0.id == selId }) {
+            chosen.append(selCam)
+            chosenIds.insert(selCam.id)
+        }
+
+        // 1. Closest 45 cameras around current camera center (gives dense local coverage when zoomed into a city/region)
+        let byDistance = catalog.sorted { lhs, rhs in
+            Self.haversineKm(lat1: centerLat, lon1: centerLon, lat2: lhs.latitude, lon2: lhs.longitude)
+            < Self.haversineKm(lat1: centerLat, lon1: centerLon, lat2: rhs.latitude, lon2: rhs.longitude)
+        }
+        for cam in byDistance where chosen.count < 45 {
+            if chosenIds.insert(cam.id).inserted {
+                chosen.append(cam)
+            }
+        }
+
+        // 2. Ensure every global hub remains represented on the globe (up to 6 per region)
+        let byRegion = Dictionary(grouping: catalog, by: { $0.regionTag ?? $0.sourceName })
+        for (_, regionCams) in byRegion.sorted(by: { $0.key < $1.key }) {
+            var addedForRegion = 0
+            let step = max(1, regionCams.count / 6)
+            var idx = 0
+            while idx < regionCams.count && addedForRegion < 6 {
+                let cam = regionCams[idx]
+                if chosenIds.insert(cam.id).inserted {
+                    chosen.append(cam)
+                    addedForRegion += 1
+                }
+                idx += step
+            }
+        }
+
+        return chosen
+    }
+
+    // 0A. Fintraffic Digitraffic Finland Road & Weather Cameras (Northern Europe)
+    private struct DigitrafficResponse: Decodable {
+        let features: [DigitrafficFeature]
+    }
+    private struct DigitrafficFeature: Decodable {
+        let id: String
+        let geometry: DigitrafficGeometry
+        let properties: DigitrafficProperties
+    }
+    private struct DigitrafficGeometry: Decodable {
+        let coordinates: [Double] // [lon, lat, alt]
+    }
+    private struct DigitrafficProperties: Decodable {
+        let name: String?
+        let collectionStatus: String?
+        let presets: [DigitrafficPreset]?
+    }
+    private struct DigitrafficPreset: Decodable {
+        let id: String
+        let inCollection: Bool?
+    }
+
+    private func fetchDigitrafficFinlandCameras() async -> [LiveActionSignal] {
+        guard let url = URL(string: "https://tie.digitraffic.fi/api/weathercam/v1/stations") else { return [] }
+        var req = URLRequest(url: url)
+        req.setValue("retehic-osint/1.0", forHTTPHeaderField: "Digitraffic-User")
+        do {
+            let (data, response) = try await session.data(for: req)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return [] }
+            let decoded = try JSONDecoder().decode(DigitrafficResponse.self, from: data)
+            let now = Date()
+            var out: [LiveActionSignal] = []
+
+            for f in decoded.features {
+                guard f.properties.collectionStatus == "GATHERING",
+                      f.geometry.coordinates.count >= 2,
+                      let preset = f.properties.presets?.first(where: { $0.inCollection == true }) else { continue }
+                let lon = f.geometry.coordinates[0]
+                let lat = f.geometry.coordinates[1]
+                let rawName = (f.properties.name ?? f.id).replacingOccurrences(of: "_", with: " ")
+                let imgURL = "https://weathercam.digitraffic.fi/\(preset.id).jpg"
+
+                out.append(LiveActionSignal(
+                    id: "cam-fi-\(preset.id)",
+                    kind: .camera,
+                    title: rawName,
+                    subtitle: "Finland • Road Weather Camera",
+                    latitude: lat,
+                    longitude: lon,
+                    altitudeMeters: nil,
+                    headingDegrees: nil,
+                    speedKnots: nil,
+                    magnitude: nil,
+                    timestamp: now,
+                    sourceName: "Fintraffic Digitraffic",
+                    isAlert: false,
+                    metadata: [
+                        MetadataEntry(key: "Station ID", value: f.id),
+                        MetadataEntry(key: "Preset ID", value: preset.id),
+                        MetadataEntry(key: "Region", value: "Finland"),
+                        MetadataEntry(key: "Stream Type", value: "Live JPEG Snapshot")
+                    ],
+                    trail: [],
+                    externalURL: imgURL,
+                    imageURL: imgURL,
+                    videoURL: nil,
+                    regionTag: "Finland"
+                ))
+            }
+            return out
+        } catch {
+            return []
+        }
+    }
+
+    // 0B. Transport for London (TfL) JamCams (JPEG + Live MP4 Loop)
+    private struct TfLPlace: Decodable {
+        let id: String
+        let commonName: String?
+        let lat: Double?
+        let lon: Double?
+        let additionalProperties: [TfLProperty]?
+    }
+    private struct TfLProperty: Decodable {
+        let key: String?
+        let value: String?
+    }
+
+    private func fetchTfLLondonCameras() async -> [LiveActionSignal] {
+        guard let url = URL(string: "https://api.tfl.gov.uk/Place/Type/JamCam") else { return [] }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return [] }
+            let decoded = try JSONDecoder().decode([TfLPlace].self, from: data)
+            let now = Date()
+            var out: [LiveActionSignal] = []
+
+            for place in decoded {
+                guard let lat = place.lat, let lon = place.lon else { continue }
+                var props: [String: String] = [:]
+                for p in place.additionalProperties ?? [] {
+                    if let k = p.key, let v = p.value { props[k] = v }
+                }
+                guard props["available"]?.lowercased() == "true",
+                      let imgURL = props["imageUrl"], !imgURL.isEmpty else { continue }
+                let vidURL = props["videoUrl"]
+                let viewDir = props["view"] ?? "Traffic"
+                let name = place.commonName ?? place.id
+
+                out.append(LiveActionSignal(
+                    id: "cam-tfl-\(place.id)",
+                    kind: .camera,
+                    title: name,
+                    subtitle: "London, UK • View: \(viewDir)",
+                    latitude: lat,
+                    longitude: lon,
+                    altitudeMeters: nil,
+                    headingDegrees: nil,
+                    speedKnots: nil,
+                    magnitude: nil,
+                    timestamp: now,
+                    sourceName: "TfL JamCams",
+                    isAlert: false,
+                    metadata: [
+                        MetadataEntry(key: "Camera ID", value: place.id),
+                        MetadataEntry(key: "Facing", value: viewDir),
+                        MetadataEntry(key: "Region", value: "London, UK"),
+                        MetadataEntry(key: "Stream Type", value: vidURL != nil ? "Live JPEG + MP4 Clip" : "Live JPEG Snapshot")
+                    ],
+                    trail: [],
+                    externalURL: vidURL ?? imgURL,
+                    imageURL: imgURL,
+                    videoURL: vidURL,
+                    regionTag: "London, UK"
+                ))
+            }
+            return out
+        } catch {
+            return []
+        }
+    }
+
+    // 0C. Caltrans District 4 (San Francisco Bay Area Highway CCTV)
+    private struct CaltransResponse: Decodable {
+        let data: [CaltransEntry]
+    }
+    private struct CaltransEntry: Decodable {
+        let cctv: CaltransCCTV
+    }
+    private struct CaltransCCTV: Decodable {
+        let index: String?
+        let inService: String?
+        let location: CaltransLocation
+        let imageData: CaltransImageData
+    }
+    private struct CaltransLocation: Decodable {
+        let locationName: String?
+        let nearbyPlace: String?
+        let latitude: String?
+        let longitude: String?
+        let route: String?
+        let direction: String?
+    }
+    private struct CaltransImageData: Decodable {
+        let `static`: CaltransStaticImage?
+    }
+    private struct CaltransStaticImage: Decodable {
+        let currentImageURL: String?
+    }
+
+    private func fetchCaltransBayAreaCameras() async -> [LiveActionSignal] {
+        guard let url = URL(string: "https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json") else { return [] }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return [] }
+            let decoded = try JSONDecoder().decode(CaltransResponse.self, from: data)
+            let now = Date()
+            var out: [LiveActionSignal] = []
+
+            for item in decoded.data {
+                let c = item.cctv
+                guard c.inService?.lowercased() == "true",
+                      let latStr = c.location.latitude, let lat = Double(latStr),
+                      let lonStr = c.location.longitude, let lon = Double(lonStr),
+                      let imgURL = c.imageData.static?.currentImageURL, !imgURL.isEmpty else { continue }
+                let idx = c.index ?? UUID().uuidString
+                let name = c.location.locationName ?? "Caltrans D04 #\(idx)"
+                let place = c.location.nearbyPlace ?? "Bay Area"
+                let route = c.location.route ?? "Highway"
+                let dir = c.location.direction ?? "—"
+
+                out.append(LiveActionSignal(
+                    id: "cam-ca4-\(idx)",
+                    kind: .camera,
+                    title: name,
+                    subtitle: "\(place), CA • \(route) (\(dir))",
+                    latitude: lat,
+                    longitude: lon,
+                    altitudeMeters: nil,
+                    headingDegrees: nil,
+                    speedKnots: nil,
+                    magnitude: nil,
+                    timestamp: now,
+                    sourceName: "Caltrans D04 CCTV",
+                    isAlert: false,
+                    metadata: [
+                        MetadataEntry(key: "Route", value: "\(route) \(dir)"),
+                        MetadataEntry(key: "Area", value: "\(place), California"),
+                        MetadataEntry(key: "Agency", value: "Caltrans District 4"),
+                        MetadataEntry(key: "Stream Type", value: "Live JPEG Snapshot")
+                    ],
+                    trail: [],
+                    externalURL: imgURL,
+                    imageURL: imgURL,
+                    videoURL: nil,
+                    regionTag: "San Francisco Bay, US"
+                ))
+            }
+            return out
+        } catch {
+            return []
+        }
+    }
+
+    // 0D. City of Austin Mobility Roadway Cameras (Texas, US)
+    private struct AustinCamera: Decodable {
+        let camera_id: String?
+        let location_name: String?
+        let camera_mfg: String?
+        let screenshot_address: String?
+        let location: AustinPoint?
+    }
+    private struct AustinPoint: Decodable {
+        let coordinates: [Double]? // [lon, lat]
+    }
+
+    private func fetchAustinCameras() async -> [LiveActionSignal] {
+        guard let url = URL(string: "https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=160&camera_status=TURNED_ON") else { return [] }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return [] }
+            let decoded = try JSONDecoder().decode([AustinCamera].self, from: data)
+            let now = Date()
+            var out: [LiveActionSignal] = []
+
+            for c in decoded {
+                guard let camId = c.camera_id,
+                      let coords = c.location?.coordinates, coords.count >= 2,
+                      let imgURL = c.screenshot_address, !imgURL.isEmpty else { continue }
+                let lon = coords[0]
+                let lat = coords[1]
+                let name = (c.location_name ?? "Austin Cam #\(camId)").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                out.append(LiveActionSignal(
+                    id: "cam-atx-\(camId)",
+                    kind: .camera,
+                    title: name,
+                    subtitle: "Austin, TX • Roadway Intersection",
+                    latitude: lat,
+                    longitude: lon,
+                    altitudeMeters: nil,
+                    headingDegrees: nil,
+                    speedKnots: nil,
+                    magnitude: nil,
+                    timestamp: now,
+                    sourceName: "Austin Mobility CCTV",
+                    isAlert: false,
+                    metadata: [
+                        MetadataEntry(key: "Camera ID", value: camId),
+                        MetadataEntry(key: "Hardware", value: c.camera_mfg ?? "Public CCTV"),
+                        MetadataEntry(key: "Region", value: "Austin, TX"),
+                        MetadataEntry(key: "Stream Type", value: "Live JPEG Snapshot")
+                    ],
+                    trail: [],
+                    externalURL: imgURL,
+                    imageURL: imgURL,
+                    videoURL: nil,
+                    regionTag: "Austin, US"
+                ))
+            }
+            return out
+        } catch {
+            return []
+        }
+    }
+
+    // 0E. Singapore LTA Full-HD Traffic Cameras (Southeast Asia)
+    private struct SingaporeResponse: Decodable {
+        let items: [SingaporeItem]?
+    }
+    private struct SingaporeItem: Decodable {
+        let cameras: [SingaporeCamera]?
+    }
+    private struct SingaporeCamera: Decodable {
+        let camera_id: String?
+        let image: String?
+        let location: SingaporeLocation?
+    }
+    private struct SingaporeLocation: Decodable {
+        let latitude: Double?
+        let longitude: Double?
+    }
+
+    private func fetchSingaporeCameras() async -> [LiveActionSignal] {
+        guard let url = URL(string: "https://api.data.gov.sg/v1/transport/traffic-images") else { return [] }
+        do {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return [] }
+            let decoded = try JSONDecoder().decode(SingaporeResponse.self, from: data)
+            let now = Date()
+            var out: [LiveActionSignal] = []
+
+            for c in decoded.items?.first?.cameras ?? [] {
+                guard let camId = c.camera_id,
+                      let lat = c.location?.latitude,
+                      let lon = c.location?.longitude,
+                      let imgURL = c.image, !imgURL.isEmpty else { continue }
+
+                out.append(LiveActionSignal(
+                    id: "cam-sg-\(camId)",
+                    kind: .camera,
+                    title: "Singapore LTA #\(camId)",
+                    subtitle: "Singapore • Expressway & Checkpoint Cam",
+                    latitude: lat,
+                    longitude: lon,
+                    altitudeMeters: nil,
+                    headingDegrees: nil,
+                    speedKnots: nil,
+                    magnitude: nil,
+                    timestamp: now,
+                    sourceName: "Singapore LTA",
+                    isAlert: false,
+                    metadata: [
+                        MetadataEntry(key: "Camera ID", value: camId),
+                        MetadataEntry(key: "Region", value: "Singapore"),
+                        MetadataEntry(key: "Agency", value: "Land Transport Authority"),
+                        MetadataEntry(key: "Stream Type", value: "Live HD Snapshot")
+                    ],
+                    trail: [],
+                    externalURL: imgURL,
+                    imageURL: imgURL,
+                    videoURL: nil,
+                    regionTag: "Singapore"
+                ))
+            }
+            return out
+        } catch {
+            return []
+        }
     }
 
     // MARK: - 1. Live ADS-B Flights (ADSB.lol keyless public API)
@@ -624,7 +1185,6 @@ final class LiveActionsStore: ObservableObject {
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let elements = try? JSONDecoder().decode([CelesTrakGP].self, from: data) {
 
-            // Select distinct notable orbital stations (avoid duplicating docked modules right on top of ISS)
             let priorityNames = ["ISS (ZARYA)", "CSS (TIANHE)", "HST", "NOAA", "TIANGONG"]
             var seenNames = Set<String>()
             let curated = elements.filter { gp in
@@ -642,7 +1202,6 @@ final class LiveActionsStore: ObservableObject {
                 guard let pos = Self.propagateKeplerian(gp: gp, at: now) else { continue }
                 let orbitTrack = Self.computeGroundTrack(gp: gp, around: now)
 
-                // If ISS was already fetched live from WhereTheISS.at, enrich it with the full orbital ground-track!
                 if gp.NORAD_CAT_ID == 25544,
                    let idx = results.firstIndex(where: { $0.id == "sat-25544" }) {
                     let old = results[idx]
@@ -972,11 +1531,9 @@ final class LiveActionsStore: ObservableObject {
 
     private static func computeGroundTrack(gp: CelesTrakGP, around now: Date) -> [LiveActionCoordinate] {
         var pts: [LiveActionCoordinate] = []
-        // Sample ±32 minutes in 4-minute intervals for a clean orbital arc
         for step in stride(from: -32, through: 32, by: 4) {
             let sampleDate = now.addingTimeInterval(Double(step) * 60.0)
             if let p = propagateKeplerian(gp: gp, at: sampleDate) {
-                // Break cleanly on antimeridian wrap by clamping to current segment
                 if let prev = pts.last, abs(prev.longitude - p.lon) > 170 {
                     if step < 0 {
                         pts.removeAll()

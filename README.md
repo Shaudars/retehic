@@ -104,7 +104,7 @@ swift run
 - **Multiple Map Providers** — Switch on the fly between **Apple 3D Globe** (*Hybrid*, *Standard*, *Satellite*) and **OpenStreetMap (OSM)** tile overlays.
 - **Geodesic Link Arcs** — Automatically plots entities with explicit `latitude`/`longitude` coordinates, parsed coordinate metadata (`coord`, `lat`, `gps`, `loc`), or known place names, drawing curved geodesic links between connected nodes.
 - **Crosshair Placement & Handoff** — Click directly on the map to pin a node's coordinates, fly smoothly to street level, or hand off coordinates to **Apple Maps**, **Google Maps**, or **OpenStreetMap**.
-- **Live Actions Tracking** — Activate real-time keyless global telemetry feeds (flights, orbital stations, seismic events, and natural hazards), optical sensor modes, proximity radar sweeps, and one-click signal promotion directly on the 3D globe.
+- **Live Actions Tracking** — Activate real-time keyless global telemetry feeds (public traffic & city cameras, flights, orbital stations, seismic events, and natural hazards), proximity radar sweeps, a live public camera viewer, and one-click signal/snapshot capture directly on the 3D globe.
 
 ### Directory, Adaptive Inspector & Portability
 - **Investigation Directory** — Live counters (nodes, links, geotagged entities), full-text search across labels/notes/metadata/members, category & geotag filter chips, and multi-mode sorting (*Category*, *Name A–Z*, *Most Linked*, *Geotagged First*).
@@ -115,23 +115,29 @@ swift run
 
 ## Live Actions Tracking
 
-Toggle **Live Actions** in the 3D Globe toolbar to overlay real-time, keyless public telemetry feeds directly onto your geospatial investigation:
+Toggle **Live Actions** in the 3D Globe toolbar to overlay real-time, keyless public telemetry feeds and live public cameras directly onto your geospatial investigation:
 
-- **4 Real-Time Global Signal Layers** — Enable or refresh live feeds independently, with automatic 25-second background polling and automatic regional ADS-B refresh as you pan across the globe:
+- **5 Real-Time Global Signal Layers** — Enable or refresh live feeds independently, with automatic 25-second background polling and dynamic viewport updates as you pan across the globe:
+  - **Public Cameras (`TfL JamCams`, `Fintraffic Finland`, `Caltrans D04`, `Austin Mobility`, `Singapore LTA`)** — Over 2,500 indexed public roadway, intersection, and weather cameras across Europe, North America, and Asia. Click any camera pin (or pick a region from **Cam Hubs**) to open the built-in **Live Camera Viewer** with auto-refreshing JPEG snapshots (10s interval), looping native **AVKit MP4 video clips** (for supported feeds like London JamCams), expandable Cinema mode, next/previous nearby camera cycling, and **Save Snapshot to Graph** to embed live captured frames straight into an investigation node's evidence gallery.
   - **Flights (`ADSB.lol`)** — Live aircraft within 250 NM of the camera center with heading-aligned icons, rolling motion trails, altitude/speed readouts, and emergency squawk alerts (`7700` / `7600` / `7500`).
   - **Satellites (`WhereTheISS.at` + `CelesTrak GP`)** — Live ISS telemetry and notable LEO space stations propagated with Keplerian + J2 orbital math and projected orbital ground tracks.
   - **Quakes (`USGS Seismic`)** — Past 24 hours of M2.5+ seismic activity scaled by magnitude, with depth telemetry and tsunami alert flags.
   - **Events (`NASA EONET`)** — Active wildfires, cyclones, severe storms, and volcanic events with multi-point movement paths.
-- **Sensor Optics & Telemetry HUD** — Switch between *Optical*, *NVG*, *FLIR*, *CRT*, and *Noir* visual filters with a toggleable HUD displaying live Zulu (UTC) time, DMS coordinates, camera altitude, heading, active signal counts, and target track locks.
+- **Lightweight Telemetry HUD** — Toggleable vector HUD displaying live Zulu (UTC) time, DMS coordinates, camera altitude, heading, active signal counts, and target track locks with smooth 60fps MapKit performance.
 - **Proximity Radar Sweep** — Draw configurable concentric radar rings (`25 km` to `1000 km`) anchored on your selected investigation node (or camera center) and browse a distance-sorted hit drawer.
-- **Target Lock, Camera Controls & 1-Click Graph Import** — Lock the 3D camera onto any moving target, toggle **45° Oblique Tilt** or **North-Up** alignment, inspect live distance from your selected node, and click **Add to Graph** to promote any live signal into a geotagged investigation entity with full metadata and source links.
+- **Target Lock, Camera Controls & 1-Click Graph Import** — Lock the 3D camera onto any moving target, toggle **45° Oblique Tilt** or **North-Up** alignment, inspect live distance from your selected node, and promote any live signal (or live camera snapshot) directly into your investigation graph.
 
 <details>
-<summary><strong>Live Actions Keyless Feed Endpoints (4 Sources)</strong></summary>
+<summary><strong>Live Actions Keyless Feed Endpoints (9 Open Sources)</strong></summary>
 <br />
 
 | Layer | Provider | Data | Auth |
 | :--- | :--- | :--- | :--- |
+| **Cameras (UK)** | `TfL JamCams` | ~890 London traffic cameras (live JPEG + MP4 video clips) | Keyless (Open) |
+| **Cameras (Nordics)** | `Fintraffic Digitraffic` | ~800 Finland road & weather cameras (live JPEG) | Keyless (Open) |
+| **Cameras (US West)** | `Caltrans D04 CCTV` | ~770 San Francisco Bay Area highway cameras (live JPEG) | Keyless (Open) |
+| **Cameras (US South)** | `Austin Mobility SODA` | Austin roadway & intersection cameras (live JPEG) | Keyless (Open) |
+| **Cameras (Asia)** | `Singapore LTA` | Full-HD expressway & checkpoint cameras (live JPEG) | Keyless (Open) |
 | **Flights** | `ADSB.lol v2` | Regional ADS-B aircraft within 250 NM radius | Keyless (Open) |
 | **Satellites** | `WhereTheISS.at` & `CelesTrak GP` | Live ISS position & NORAD orbital elements (J2 propagated) | Keyless (Open) |
 | **Quakes** | `USGS GeoJSON` | Global M2.5+ earthquakes from the past 24 hours | Keyless (Open) |
@@ -191,7 +197,7 @@ Launch the dedicated **OSINT Search Engine** window from the toolbar to pivot st
 1. **Explore the Force Graph** — Drag nodes around, hover over any entity to isolate its immediate neighborhood, and toggle physics or edge labels from the top toolbar.
 2. **Inspect & Enrich** — Click any node to edit its metadata key-value pairs, analyst notes, coordinates, relationships, or attached evidence images in the right Inspector.
 3. **Collapse & Expand Clusters** — Inspect the pre-built **Group** node to see how member entities collapse cleanly while retaining external links, or combine two nodes of your own.
-4. **Switch to the 3D Globe & Live Actions** — Click **Globe** in the sidebar to see the investigation projected across Earth with geodesic arcs. Switch between Apple 3D Satellite/Hybrid and OpenStreetMap, drop a pin with crosshair click-to-place, or toggle **Live Actions** to track live flights, satellites, quakes, and natural events—and import any hit straight into your graph.
+4. **Switch to the 3D Globe & Live Actions** — Click **Globe** in the sidebar to see the investigation projected across Earth with geodesic arcs. Switch between Apple 3D Satellite/Hybrid and OpenStreetMap, drop a pin with crosshair click-to-place, or toggle **Live Actions** to watch live public traffic cameras, flights, satellites, quakes, and natural events—and save any hit or live camera snapshot straight into your graph.
 5. **Pivot with OSINT Search** — Open the **Search Engine** window to run entity-aware dorks on your selected node, correlate hits against your graph, and export your case via **File Menu → Export Investigation (.json)…**.
 
 <details>
@@ -248,8 +254,8 @@ Everything lives in a compact, dependency-free Swift target under `Sources/OSINT
 | `ContentView.swift` | Split-view shell, directory sidebar, search/sort/filter controls, and adaptive Inspector |
 | `GraphCanvasView.swift` | 2D interactive canvas, pan/zoom transforms, node/edge rendering, and hover highlighting |
 | `GlobeMapView.swift` | `MKMapView` 3D globe bridge, OSM tile overlays, geodesic arcs, click-to-place HUD, and live signal annotations |
-| `LiveActionsEngine.swift` | Live Actions Tracking store, keyless feed fetchers (`ADSB.lol`, `WhereTheISS.at`, `CelesTrak`, `USGS`, `NASA EONET`), J2 orbital propagation, and graph promotion |
-| `LiveActionsOverlaysView.swift` | Sensor optics filters (`NVG`/`FLIR`/`CRT`/`Noir`), telemetry HUD, control strip, signal telemetry card, and proximity radar drawer |
+| `LiveActionsEngine.swift` | Live Actions Tracking store, 5 public camera open-data fetchers + live flight/satellite/seismic/event feeds, J2 orbital propagation, and graph snapshot promotion |
+| `LiveActionsOverlaysView.swift` | Live Public Camera Viewer (JPEG auto-refresh + native `AVKit` video clips + expandable cinema view), lightweight telemetry HUD, control strip, and proximity radar drawer |
 | `InspectorSidebarView.swift` | Entity editor, evidence gallery, metadata manager, geolocation tools, and edge links |
 | `SearchEngineWindowView.swift` | Floating OSINT Recon & Dork Matrix window, graph correlation, and connector pipeline |
 | `AppIconRenderer.swift` | Programmatic Dark Mode macOS squircle iconset generator from `OSINTcanva.icon` |

@@ -103,6 +103,19 @@ struct LiveActionSignalBadgeView: View {
                 }
 
                 switch signal.kind {
+                case .camera:
+                    Circle()
+                        .fill(Color.black.opacity(0.76))
+                        .frame(width: isSelected ? 26 : 22, height: isSelected ? 26 : 22)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(isSelected ? Color.white : color, lineWidth: isSelected ? 2.0 : 1.5)
+                        )
+                        .shadow(color: color.opacity(0.65), radius: isSelected ? 6 : 3)
+                    Image(systemName: signal.videoURL != nil ? "video.fill" : "camera.fill")
+                        .font(.system(size: isSelected ? 11.5 : 9.5, weight: .bold))
+                        .foregroundStyle(color)
+
                 case .aircraft:
                     let angle = (signal.headingDegrees ?? 90) - 90
                     Image(systemName: "airplane")
@@ -490,6 +503,7 @@ struct GlobeMapRepresentable: NSViewRepresentable {
         private var lastRadarSignature: String = ""
         private var lastTelemetryUpdate: Date = .distantPast
         private var lastAircraftFetchCenter: CLLocationCoordinate2D? = nil
+        private var lastCameraRankCenter: CLLocationCoordinate2D? = nil
 
         init(parent: GlobeMapRepresentable) {
             self.parent = parent
@@ -755,7 +769,7 @@ struct GlobeMapRepresentable: NSViewRepresentable {
             let radarSig: String
             if store.isProximityRadarEnabled {
                 let anchor = store.proximityAnchor(in: vm)
-                radarSig = String(format: "on:%.3f:%.3f:%.0f:%@", anchor.lat, anchor.lon, store.proximityRadiusKm, store.sensorMode.rawValue)
+                radarSig = String(format: "on:%.3f:%.3f:%.0f", anchor.lat, anchor.lon, store.proximityRadiusKm)
             } else {
                 radarSig = "off"
             }
@@ -794,6 +808,22 @@ struct GlobeMapRepresentable: NSViewRepresentable {
                 heading: cam.heading,
                 pitch: cam.pitch
             )
+
+            // Re-rank cached global public cameras instantaneously when panning across cities/regions
+            if store.isLiveTrackingEnabled && store.enabledLayers.contains(.camera) {
+                if let prev = lastCameraRankCenter {
+                    let movedKm = LiveActionsStore.haversineKm(
+                        lat1: prev.latitude, lon1: prev.longitude,
+                        lat2: center.latitude, lon2: center.longitude
+                    )
+                    if movedKm > 120 {
+                        lastCameraRankCenter = center
+                        store.updateVisibleCamerasForCurrentViewport()
+                    }
+                } else {
+                    lastCameraRankCenter = center
+                }
+            }
 
             // If live flight tracking is enabled and the user panned > 220 km away, refresh local ADS-B air traffic
             if store.isLiveTrackingEnabled && store.enabledLayers.contains(.aircraft) && !store.isRefreshing {
@@ -845,7 +875,7 @@ struct GlobeMapRepresentable: NSViewRepresentable {
             }
             if let circle = overlay as? MKCircle, let title = circle.title, title.hasPrefix("la-radar-") {
                 let renderer = MKCircleRenderer(circle: circle)
-                let accentNS = NSColor(parent.liveActions.sensorMode.hudAccentColor).usingColorSpace(.sRGB) ?? .cyan
+                let accentNS = NSColor(LiveActionsStore.hudAccentColor).usingColorSpace(.sRGB) ?? .cyan
                 if title == "la-radar-outer" {
                     renderer.fillColor = accentNS.withAlphaComponent(0.08)
                     renderer.strokeColor = accentNS.withAlphaComponent(0.75)
@@ -1001,13 +1031,7 @@ struct GlobeMapView: View {
                 )
                 .ignoresSafeArea(edges: .bottom)
 
-                // Live Actions Sensor Filter (NVG / FLIR / CRT / Noir) — non-interactive
-                if liveActions.isLiveTrackingEnabled {
-                    LiveActionsSensorFilterOverlay(mode: liveActions.sensorMode)
-                        .transition(.opacity)
-                }
-
-                // Live Actions Telemetry HUD & Crosshair — non-interactive
+                // Live Actions Telemetry HUD & Crosshair — non-interactive, lightweight vector overlay
                 if liveActions.isLiveTrackingEnabled && liveActions.showTacticalHud {
                     LiveActionsHudOverlay(
                         store: liveActions,
@@ -1100,18 +1124,33 @@ struct GlobeMapView: View {
                     if liveActions.isLiveTrackingEnabled && (liveActions.selectedSignal != nil || liveActions.isProximityRadarEnabled) {
                         HStack(alignment: .bottom, spacing: 10) {
                             if let selectedSig = liveActions.selectedSignal {
-                                LiveActionTelemetryCard(
-                                    signal: selectedSig,
-                                    store: liveActions,
-                                    viewModel: viewModel,
-                                    onPromoted: { msg in
-                                        showTransientStatus(msg)
+                                if selectedSig.kind == .camera {
+                                    if !liveActions.isCameraViewerExpanded {
+                                        LivePublicCameraViewerCard(
+                                            signal: selectedSig,
+                                            store: liveActions,
+                                            viewModel: viewModel,
+                                            isExpanded: false,
+                                            onPromoted: { msg in
+                                                showTransientStatus(msg)
+                                            }
+                                        )
+                                        .transition(.move(edge: .bottom).combined(with: .opacity))
                                     }
-                                )
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                                } else {
+                                    LiveActionTelemetryCard(
+                                        signal: selectedSig,
+                                        store: liveActions,
+                                        viewModel: viewModel,
+                                        onPromoted: { msg in
+                                            showTransientStatus(msg)
+                                        }
+                                    )
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                                }
                             }
 
-                            if liveActions.isProximityRadarEnabled && (liveActions.selectedSignal == nil || usableWidth >= 600) {
+                            if liveActions.isProximityRadarEnabled && (liveActions.selectedSignal == nil || usableWidth >= 660) {
                                 LiveActionsProximitySweepCard(
                                     store: liveActions,
                                     viewModel: viewModel
@@ -1135,6 +1174,35 @@ struct GlobeMapView: View {
                 .animation(.spring(duration: 0.25), value: trailingHudInset)
                 .animation(.spring(duration: 0.25), value: liveActions.selectedSignalId)
                 .animation(.spring(duration: 0.25), value: liveActions.isProximityRadarEnabled)
+                .animation(.spring(duration: 0.25), value: liveActions.isCameraViewerExpanded)
+
+                // Expanded Cinema Public Camera Viewer Modal Overlay
+                if liveActions.isLiveTrackingEnabled,
+                   liveActions.isCameraViewerExpanded,
+                   let selectedCam = liveActions.selectedSignal,
+                   selectedCam.kind == .camera {
+                    ZStack {
+                        Color.black.opacity(0.55)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                withAnimation(.spring(duration: 0.22)) {
+                                    liveActions.isCameraViewerExpanded = false
+                                }
+                            }
+
+                        LivePublicCameraViewerCard(
+                            signal: selectedCam,
+                            store: liveActions,
+                            viewModel: viewModel,
+                            isExpanded: true,
+                            onPromoted: { msg in
+                                showTransientStatus(msg)
+                            }
+                        )
+                        .padding(.trailing, trailingHudInset)
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                }
             }
             .clipped()
         }
@@ -1201,13 +1269,13 @@ struct GlobeMapView: View {
             .fixedSize()
             .delayedHoverName("Switch Globe / Map Engine")
 
-            // 1b. Live Actions Tracking Toggle Button (Real-Time Global Feeds, Optics & Telemetry HUD)
+            // 1b. Live Actions Tracking Toggle Button (Real-Time Global Feeds, Public Cameras & Telemetry HUD)
             Button {
                 withAnimation(.spring(duration: 0.26)) {
                     liveActions.isLiveTrackingEnabled.toggle()
                 }
             } label: {
-                let activeAccent = liveActions.sensorMode.hudAccentColor
+                let activeAccent = LiveActionsStore.hudAccentColor
                 HStack(spacing: 5) {
                     Image(systemName: liveActions.isLiveTrackingEnabled ? "antenna.radiowaves.left.and.right.circle.fill" : "antenna.radiowaves.left.and.right")
                         .font(.system(size: 11.5, weight: .bold))
