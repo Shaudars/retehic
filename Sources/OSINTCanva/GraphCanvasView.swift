@@ -2,6 +2,7 @@ import SwiftUI
 
 struct GraphCanvasView: View {
     @ObservedObject var viewModel: GraphViewModel
+    var trailingHudInset: CGFloat = 0
 
     @State private var dragStartPan: CGSize? = nil
     @State private var nodeDragStartPositions: [UUID: CGPoint] = [:]
@@ -10,7 +11,7 @@ struct GraphCanvasView: View {
     var body: some View {
         GeometryReader { geo in
             let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-            let isCompactCanvas = geo.size.width < 820
+            let usableWidth = max(0, geo.size.width - trailingHudInset)
 
             ZStack {
                 // Background Grid Canvas
@@ -95,6 +96,7 @@ struct GraphCanvasView: View {
                         .overlay(Capsule().stroke(Color.yellow.opacity(0.5), lineWidth: 1))
                         .padding(.top, 12)
                         .padding(.horizontal, 12)
+                        .padding(.trailing, trailingHudInset)
 
                         Spacer()
                     }
@@ -103,17 +105,14 @@ struct GraphCanvasView: View {
                 // Adaptive Bottom HUD Controls & Filter Legend
                 VStack {
                     Spacer()
-                    HStack(alignment: .bottom, spacing: 10) {
-                        SharedTypeFilterLegend(
-                            viewModel: viewModel,
-                            isCompact: isCompactCanvas,
-                            availableWidth: geo.size.width
-                        )
-                        Spacer(minLength: 4)
-                        BottomRightCanvasAndGlobeControls(viewModel: viewModel)
-                    }
+                    WorkspaceBottomHudBar(
+                        viewModel: viewModel,
+                        availableWidth: usableWidth
+                    )
                     .padding(12)
+                    .padding(.trailing, trailingHudInset)
                 }
+                .animation(.spring(duration: 0.25), value: trailingHudInset)
             }
             .clipped()
         }

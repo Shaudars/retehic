@@ -13,18 +13,22 @@ struct ContentView: View {
         } detail: {
             GeometryReader { detailGeo in
                 let isCompactMode = detailGeo.size.width < 780
+                let floatingInspectorWidth = min(305, max(255, detailGeo.size.width * 0.40))
+                let isFloatingInspectorVisible = isCompactMode && showInspector && viewModel.selectedNode != nil
+                let trailingHudInset: CGFloat = isFloatingInspectorVisible ? (floatingInspectorWidth + 12) : 0
 
                 if isCompactMode {
                     // Windowed / Compact Adaptive Mode:
                     // Full-bleed interactive canvas or 3D globe with a floating glass Inspector drawer
                     ZStack(alignment: .trailing) {
-                        activeWorkspaceCanvas
+                        activeWorkspaceCanvas(trailingHudInset: trailingHudInset)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if showInspector && viewModel.selectedNode != nil {
+                        if isFloatingInspectorVisible {
                             InspectorSidebarView(
                                 viewModel: viewModel,
                                 isFloating: true,
+                                floatingWidth: floatingInspectorWidth,
                                 onClose: {
                                     withAnimation(.spring(duration: 0.25)) {
                                         showInspector = false
@@ -43,7 +47,7 @@ struct ContentView: View {
                     // Wide / Desktop Mode:
                     // Docked split view with canvas/globe and side-by-side inspector
                     HStack(spacing: 0) {
-                        activeWorkspaceCanvas
+                        activeWorkspaceCanvas(trailingHudInset: 0)
                             .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
 
                         if showInspector {
@@ -299,14 +303,14 @@ struct ContentView: View {
     // MARK: - Active Workspace View (Graph vs 3D Globe / Map)
 
     @ViewBuilder
-    private var activeWorkspaceCanvas: some View {
+    private func activeWorkspaceCanvas(trailingHudInset: CGFloat) -> some View {
         ZStack {
             switch viewModel.viewMode {
             case .graph:
-                GraphCanvasView(viewModel: viewModel)
+                GraphCanvasView(viewModel: viewModel, trailingHudInset: trailingHudInset)
                     .transition(.opacity)
             case .globe:
-                GlobeMapView(viewModel: viewModel)
+                GlobeMapView(viewModel: viewModel, trailingHudInset: trailingHudInset)
                     .transition(.opacity)
             }
         }
@@ -319,7 +323,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             // 1. Investigation Header & Quick Metrics
             VStack(alignment: .leading, spacing: 9) {
-                HStack {
+                HStack(spacing: 6) {
                     HStack(spacing: 5) {
                         Image(systemName: "shield.lefthalf.filled.badge.checkmark")
                             .font(.system(size: 10, weight: .bold))
@@ -327,9 +331,11 @@ struct ContentView: View {
                         Text("RETEHIC • DIRECTORY")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
 
                     // Active View Mode Indicator Pill
                     Button {
@@ -342,7 +348,9 @@ struct ContentView: View {
                                 .font(.system(size: 9, weight: .bold))
                             Text(viewModel.viewMode.rawValue.uppercased())
                                 .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .lineLimit(1)
                         }
+                        .fixedSize(horizontal: true, vertical: true)
                         .foregroundStyle(viewModel.viewMode == .globe ? Color.cyan : Color.accentColor)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
@@ -352,6 +360,8 @@ struct ContentView: View {
                         )
                     }
                     .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .layoutPriority(1)
                     .delayedHoverName("Toggle Graph / Globe View")
                 }
 

@@ -3,6 +3,7 @@ import SwiftUI
 struct InspectorSidebarView: View {
     @ObservedObject var viewModel: GraphViewModel
     var isFloating: Bool = false
+    var floatingWidth: CGFloat? = nil
     var onClose: (() -> Void)? = nil
 
     @State private var newMetaKey: String = ""
@@ -70,9 +71,9 @@ struct InspectorSidebarView: View {
             }
         }
         .frame(
-            minWidth: isFloating ? 275 : 280,
-            idealWidth: isFloating ? 305 : 325,
-            maxWidth: isFloating ? 320 : 365
+            minWidth: isFloating ? (floatingWidth ?? 275) : 280,
+            idealWidth: isFloating ? (floatingWidth ?? 305) : 325,
+            maxWidth: isFloating ? (floatingWidth ?? 320) : 365
         )
         .background {
             if isFloating {

@@ -579,6 +579,7 @@ final class HostingNodeAnnotationView: MKAnnotationView {
 
 struct GlobeMapView: View {
     @ObservedObject var viewModel: GraphViewModel
+    var trailingHudInset: CGFloat = 0
 
     @State private var placeSearchQuery: String = ""
     @State private var isSearchingPlace: Bool = false
@@ -586,7 +587,8 @@ struct GlobeMapView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let isCompactCanvas = geo.size.width < 820
+            let usableWidth = max(0, geo.size.width - trailingHudInset)
+            let isCompactCanvas = usableWidth < 760
 
             ZStack {
                 GlobeMapRepresentable(
@@ -654,21 +656,20 @@ struct GlobeMapView: View {
                 }
                 .padding(.top, 10)
                 .padding(.horizontal, 12)
+                .padding(.trailing, trailingHudInset)
+                .animation(.spring(duration: 0.25), value: trailingHudInset)
 
                 // Bottom HUD: Filter Legend on Left + View Mode Switcher & Zoom Controls on Bottom Right
                 VStack {
                     Spacer()
-                    HStack(alignment: .bottom, spacing: 10) {
-                        SharedTypeFilterLegend(
-                            viewModel: viewModel,
-                            isCompact: isCompactCanvas,
-                            availableWidth: geo.size.width
-                        )
-                        Spacer(minLength: 4)
-                        BottomRightCanvasAndGlobeControls(viewModel: viewModel)
-                    }
+                    WorkspaceBottomHudBar(
+                        viewModel: viewModel,
+                        availableWidth: usableWidth
+                    )
                     .padding(12)
+                    .padding(.trailing, trailingHudInset)
                 }
+                .animation(.spring(duration: 0.25), value: trailingHudInset)
             }
             .clipped()
         }
@@ -973,150 +974,246 @@ struct GlobeMapView: View {
 
 // MARK: - Shared Bottom-Left Legend & Bottom-Right View Mode + Zoom Controls
 
-struct SharedTypeFilterLegend: View {
+/// Adaptive bottom HUD bar shared by Graph and 3D Globe views.
+/// Keeps the Graph/Globe switcher and Zoom controls crisp and uncovered at every window & sidebar width.
+struct WorkspaceBottomHudBar: View {
     @ObservedObject var viewModel: GraphViewModel
-    let isCompact: Bool
     let availableWidth: CGFloat
 
     var body: some View {
-        let maxLegendWidth = max(160, availableWidth - 310)
+        let innerWidth = max(0, availableWidth - 24)
+        let compactControls = innerWidth < 365
+        let stackedControls = innerWidth < 255
+        let estimatedControlsWidth: CGFloat = stackedControls ? 175 : (compactControls ? 255 : 345)
+        let legendBudget = innerWidth - estimatedControlsWidth - 10
 
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: isCompact ? 6 : 10) {
-                ForEach(NodeType.allCases) { type in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            if viewModel.activeTypeFilter == type {
-                                viewModel.activeTypeFilter = nil
-                            } else {
-                                viewModel.activeTypeFilter = type
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: type.systemIcon)
-                                .font(.system(size: 9))
-                                .foregroundStyle(type.color)
-                            Text(type.rawValue)
-                                .font(.caption2.weight(viewModel.activeTypeFilter == type ? .bold : .regular))
-                                .foregroundStyle(
-                                    viewModel.activeTypeFilter == nil || viewModel.activeTypeFilter == type
-                                    ? Color.white.opacity(0.9)
-                                    : Color.white.opacity(0.4)
-                                )
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(
-                            viewModel.activeTypeFilter == type
-                            ? type.color.opacity(0.25)
-                            : Color.clear,
-                            in: Capsule()
+        if legendBudget >= 150 {
+            HStack(alignment: .bottom, spacing: 10) {
+                SharedTypeFilterLegend(
+                    viewModel: viewModel,
+                    isCompact: innerWidth < 780,
+                    maxWidth: legendBudget
+                )
+                Spacer(minLength: 4)
+                BottomRightCanvasAndGlobeControls(
+                    viewModel: viewModel,
+                    isCompact: compactControls,
+                    isStacked: stackedControls
+                )
+            }
+        } else {
+            VStack(alignment: .trailing, spacing: 8) {
+                if innerWidth >= 210 {
+                    HStack {
+                        SharedTypeFilterLegend(
+                            viewModel: viewModel,
+                            isCompact: true,
+                            maxWidth: innerWidth
                         )
+                        Spacer(minLength: 0)
                     }
-                    .buttonStyle(.plain)
-                    .delayedHoverName(
-                        viewModel.activeTypeFilter == type
-                        ? "Clear \(type.rawValue) Filter"
-                        : "Filter by \(type.rawValue)"
+                }
+
+                HStack {
+                    Spacer(minLength: 0)
+                    BottomRightCanvasAndGlobeControls(
+                        viewModel: viewModel,
+                        isCompact: compactControls,
+                        isStacked: stackedControls
                     )
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
         }
-        .frame(maxWidth: isCompact ? maxLegendWidth : nil)
-        .fixedSize(horizontal: !isCompact, vertical: true)
+    }
+}
+
+struct SharedTypeFilterLegend: View {
+    @ObservedObject var viewModel: GraphViewModel
+    let isCompact: Bool
+    let maxWidth: CGFloat
+
+    var body: some View {
+        let clampedMaxWidth = max(120, maxWidth)
+
+        ViewThatFits(in: .horizontal) {
+            legendChipsRow
+                .fixedSize(horizontal: true, vertical: true)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                legendChipsRow
+            }
+            .frame(maxWidth: clampedMaxWidth)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: clampedMaxWidth, alignment: .leading)
         .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+        )
+    }
+
+    private var legendChipsRow: some View {
+        HStack(spacing: isCompact ? 6 : 10) {
+            ForEach(NodeType.allCases) { type in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        if viewModel.activeTypeFilter == type {
+                            viewModel.activeTypeFilter = nil
+                        } else {
+                            viewModel.activeTypeFilter = type
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: type.systemIcon)
+                            .font(.system(size: 9))
+                            .foregroundStyle(type.color)
+                        Text(type.rawValue)
+                            .font(.caption2.weight(viewModel.activeTypeFilter == type ? .bold : .regular))
+                            .foregroundStyle(
+                                viewModel.activeTypeFilter == nil || viewModel.activeTypeFilter == type
+                                ? Color.white.opacity(0.9)
+                                : Color.white.opacity(0.4)
+                            )
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .background(
+                        viewModel.activeTypeFilter == type
+                        ? type.color.opacity(0.25)
+                        : Color.clear,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .delayedHoverName(
+                    viewModel.activeTypeFilter == type
+                    ? "Clear \(type.rawValue) Filter"
+                    : "Filter by \(type.rawValue)"
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 }
 
 /// Bottom-Right HUD: Graph-View / Globe-View switcher button right next to the Zoom buttons.
 struct BottomRightCanvasAndGlobeControls: View {
     @ObservedObject var viewModel: GraphViewModel
+    var isCompact: Bool = false
+    var isStacked: Bool = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            // Switcher between Graph-View and Globe-View right next to the zoom buttons
-            HStack(spacing: 2) {
-                ForEach(CanvasViewMode.allCases) { mode in
-                    let isActive = viewModel.viewMode == mode
-                    Button {
-                        withAnimation(.spring(duration: 0.28)) {
-                            viewModel.viewMode = mode
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: mode.systemIcon)
-                                .font(.system(size: 11, weight: .semibold))
+        Group {
+            if isStacked {
+                VStack(alignment: .trailing, spacing: 6) {
+                    viewModeSwitcherPill
+                    zoomControlPill
+                }
+            } else {
+                HStack(spacing: 8) {
+                    viewModeSwitcherPill
+                    zoomControlPill
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: true)
+        .layoutPriority(2)
+    }
+
+    private var viewModeSwitcherPill: some View {
+        HStack(spacing: 2) {
+            ForEach(CanvasViewMode.allCases) { mode in
+                let isActive = viewModel.viewMode == mode
+                Button {
+                    withAnimation(.spring(duration: 0.28)) {
+                        viewModel.viewMode = mode
+                    }
+                } label: {
+                    HStack(spacing: isCompact ? 0 : 5) {
+                        Image(systemName: mode.systemIcon)
+                            .font(.system(size: 11, weight: .semibold))
+                        if !isCompact {
                             Text(mode.rawValue)
                                 .font(.caption.weight(isActive ? .semibold : .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: true)
                         }
-                        .foregroundStyle(isActive ? Color.white : Color.primary.opacity(0.68))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            isActive
-                            ? (mode == .globe ? Color.cyan.opacity(0.75) : Color.accentColor.opacity(0.85))
-                            : Color.clear,
-                            in: Capsule()
-                        )
                     }
-                    .buttonStyle(.plain)
-                    .delayedHoverName("Switch to \(mode.rawValue) View")
-                }
-            }
-            .padding(3)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
-            )
-
-            // Zoom & Center buttons
-            HStack(spacing: 6) {
-                Button {
-                    viewModel.zoomOutActiveView()
-                } label: {
-                    DelayedInlineHoverLabel(title: "Zoom Out", systemImage: "minus.magnifyingglass")
-                }
-
-                Text(
-                    viewModel.viewMode == .graph
-                    ? "\(Int(viewModel.zoomScale * 100))%"
-                    : "\(viewModel.globeZoomPercentage)%"
-                )
-                .font(.caption.monospacedDigit())
-                .frame(width: 42)
-
-                Button {
-                    viewModel.zoomInActiveView()
-                } label: {
-                    DelayedInlineHoverLabel(title: "Zoom In", systemImage: "plus.magnifyingglass")
-                }
-
-                Divider()
-                    .frame(height: 14)
-
-                Button {
-                    viewModel.resetActiveView()
-                } label: {
-                    DelayedInlineHoverLabel(
-                        title: viewModel.viewMode == .graph ? "Center Canvas" : "Reset Globe Camera",
-                        systemImage: viewModel.viewMode == .graph ? "scope" : "globe"
+                    .foregroundStyle(isActive ? Color.white : Color.primary.opacity(0.68))
+                    .padding(.horizontal, isCompact ? 10 : 10)
+                    .padding(.vertical, 5)
+                    .frame(minHeight: 24)
+                    .background(
+                        isActive
+                        ? (mode == .globe ? Color.cyan.opacity(0.75) : Color.accentColor.opacity(0.85))
+                        : Color.clear,
+                        in: Capsule()
                     )
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: true)
+                .delayedHoverName("Switch to \(mode.rawValue) View")
             }
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-            )
         }
+        .padding(3)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .fixedSize(horizontal: true, vertical: true)
+    }
+
+    private var zoomControlPill: some View {
+        HStack(spacing: 6) {
+            Button {
+                viewModel.zoomOutActiveView()
+            } label: {
+                DelayedInlineHoverLabel(title: "Zoom Out", systemImage: "minus.magnifyingglass")
+            }
+
+            Text(
+                viewModel.viewMode == .graph
+                ? "\(Int(viewModel.zoomScale * 100))%"
+                : "\(viewModel.globeZoomPercentage)%"
+            )
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+            .frame(width: 42)
+
+            Button {
+                viewModel.zoomInActiveView()
+            } label: {
+                DelayedInlineHoverLabel(title: "Zoom In", systemImage: "plus.magnifyingglass")
+            }
+
+            Divider()
+                .frame(height: 14)
+
+            Button {
+                viewModel.resetActiveView()
+            } label: {
+                DelayedInlineHoverLabel(
+                    title: viewModel.viewMode == .graph ? "Center Canvas" : "Reset Globe Camera",
+                    systemImage: viewModel.viewMode == .graph ? "scope" : "globe"
+                )
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(minHeight: 30)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+        )
+        .fixedSize(horizontal: true, vertical: true)
     }
 }
