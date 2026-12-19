@@ -153,7 +153,7 @@ export class GlobeView {
       this.scheduleMapRefresh();
       if (!this._mapPositioned) {
         this._mapPositioned = true;
-        this.map.setView([store.globeFocus.lat, store.globeFocus.lon], 5, { animate: false });
+        this.map.setView([store.globeFocus.lat, store.globeFocus.lon], store.globeFocus.street ? 16 : 5, { animate: false });
       }
     } else {
       this.resize();
@@ -168,8 +168,18 @@ export class GlobeView {
     if (this.provider === "globe") {
       this.flyGlobe(f.lat, f.lon, f.k ?? null);
     } else {
-      this.ensureMap();
-      this.map.flyTo([f.lat, f.lon], f.street ? 16 : f.reset ? 5 : Math.max(this.map.getZoom(), 6), { duration: 0.8 });
+      if (this.mapWrap.style.display === "none" || !this.tileLayer) {
+        this.applyProvider();
+      } else {
+        this.ensureMap();
+      }
+      const zoom = f.street ? 16 : f.reset ? 5 : Math.max(this._mapPositioned ? this.map.getZoom() : 5, 6);
+      if (!this._mapPositioned) {
+        this._mapPositioned = true;
+        this.map.setView([f.lat, f.lon], zoom, { animate: false });
+      } else {
+        this.map.flyTo([f.lat, f.lon], zoom, { duration: 0.8 });
+      }
     }
   }
 
@@ -299,16 +309,24 @@ export class GlobeView {
 
     // links (geodesic arcs)
     const nodes = store.graph.nodes;
+    const byId = new Map(nodes.map((n) => [n.id, n]));
     const locs = new Map(nodes.map((n) => [n.id, store.resolvedLocation(n)]));
     const focus = store.hoveredId ?? store.selectedId;
     for (const e of store.graph.edges) {
+      const sn = byId.get(e.sourceId);
+      const tn = byId.get(e.targetId);
       const a = locs.get(e.sourceId);
       const b = locs.get(e.targetId);
-      if (!a || !b) continue;
+      if (!a || !b || !sn || !tn) continue;
       const focused = focus === e.sourceId || focus === e.targetId;
+      const bothMatch = store.matchesFilter(sn) && store.matchesFilter(tn);
       ctx.beginPath();
       path({ type: "LineString", coordinates: [[a.longitude, a.latitude], [b.longitude, b.latitude]] });
-      ctx.strokeStyle = focused ? "rgba(64,217,224,0.95)" : "rgba(64,217,224,0.4)";
+      ctx.strokeStyle = focused
+        ? "rgba(64,217,224,0.95)"
+        : bothMatch
+          ? "rgba(64,217,224,0.4)"
+          : "rgba(64,217,224,0.1)";
       ctx.lineWidth = focused ? 2.2 : 1.3;
       ctx.stroke();
     }
@@ -326,10 +344,12 @@ export class GlobeView {
       const info = typeInfo(n.type);
       const sel = n.id === store.selectedId;
       const hov = n.id === this.hoverId;
+      const dimmed = !store.matchesFilter(n);
       const r = sel ? 8.5 : hov ? 8 : 6.5;
       this.pins.push({ id: n.id, x: pt[0], y: pt[1], r: r + 4 });
 
       ctx.save();
+      ctx.globalAlpha = dimmed ? 0.24 : 1;
       if (sel) {
         ctx.shadowColor = hexA(info.color, 0.9);
         ctx.shadowBlur = 14;
@@ -338,7 +358,7 @@ export class GlobeView {
       ctx.arc(pt[0], pt[1], r, 0, Math.PI * 2);
       ctx.fillStyle = loc.isExact ? info.color : hexA(info.color, 0.35);
       ctx.fill();
-      ctx.restore();
+      ctx.shadowBlur = 0;
       ctx.lineWidth = sel ? 2.4 : 1.6;
       ctx.strokeStyle = sel ? "#fff" : "rgba(255,255,255,0.85)";
       if (!loc.isExact) ctx.setLineDash([2.5, 2.5]);
@@ -362,15 +382,9 @@ export class GlobeView {
         ctx.textBaseline = "middle";
         ctx.fillText(text, pt[0], by + 9);
       }
+      ctx.restore();
     }
 
-    if (store.placingLocation) {
-      ctx.fillStyle = "rgba(255,214,10,0.95)";
-      ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      ctx.fillText("Click the globe to place the selected node", this.w / 2, 14);
-    }
     this._proj = proj;
   }
 
@@ -539,18 +553,22 @@ export class GlobeView {
     this.markerLayer.clearLayers();
     this.lineLayer.clearLayers();
     const nodes = store.graph.nodes;
+    const byId = new Map(nodes.map((n) => [n.id, n]));
     const locs = new Map(nodes.map((n) => [n.id, store.resolvedLocation(n)]));
     const focus = store.selectedId;
 
     for (const e of store.graph.edges) {
+      const sn = byId.get(e.sourceId);
+      const tn = byId.get(e.targetId);
       const a = locs.get(e.sourceId);
       const b = locs.get(e.targetId);
-      if (!a || !b) continue;
+      if (!a || !b || !sn || !tn) continue;
       const focused = focus === e.sourceId || focus === e.targetId;
+      const bothMatch = store.matchesFilter(sn) && store.matchesFilter(tn);
       L.polyline(greatCircle(a.latitude, a.longitude, b.latitude, b.longitude), {
-        color: focused ? "#40d9e0" : "#40d9e0",
+        color: "#40d9e0",
         weight: focused ? 3 : 1.8,
-        opacity: focused ? 0.95 : 0.5,
+        opacity: focused ? 0.95 : bothMatch ? 0.5 : 0.14,
         interactive: false,
       }).addTo(this.lineLayer);
     }
@@ -559,11 +577,12 @@ export class GlobeView {
       const loc = locs.get(n.id);
       const info = typeInfo(n.type);
       const sel = n.id === store.selectedId;
+      const dim = !store.matchesFilter(n);
       const icon = L.divIcon({
         className: "",
         iconSize: [30, 30],
         iconAnchor: [15, 15],
-        html: `<div class="map-pin${sel ? " sel" : ""}${loc.isExact ? "" : " est"}" style="--c:${info.color}">${svg(info.icon, 15, "#fff", 2.1)}</div>`,
+        html: `<div class="map-pin${sel ? " sel" : ""}${loc.isExact ? "" : " est"}${dim ? " dim" : ""}" style="--c:${info.color}">${svg(info.icon, 15, "#fff", 2.1)}</div>`,
       });
       const m = L.marker([loc.latitude, loc.longitude], { icon, zIndexOffset: sel ? 1000 : 0, keyboard: false });
       // Leaflet renders tooltip strings as HTML.
@@ -576,7 +595,7 @@ export class GlobeView {
       m.on("click", (ev) => {
         L.DomEvent.stopPropagation(ev);
         if (store.placingLocation) {
-          this.commitPlacement(ev.latlng.lat, ev.latlng.lng);
+          this.commitPlacement(ev.latlng.lat, ((ev.latlng.lng + 540) % 360) - 180);
           return;
         }
         if (store.connectingFromId) {

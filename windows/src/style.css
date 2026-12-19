@@ -626,11 +626,14 @@ textarea {
 /* ---- Globe / map -------------------------------------------------------------------------- */
 #globe-host {
   background: #0b0d14;
+  z-index: 0;
+  isolation: isolate;
 }
 .globe-wrap,
 .map-wrap {
   position: absolute;
   inset: 0;
+  z-index: 0;
 }
 .globe-canvas {
   display: block;
@@ -659,8 +662,15 @@ textarea {
   font-family: var(--font);
 }
 .leaflet-control-attribution {
-  background: rgba(14, 16, 24, 0.75) !important;
+  background: rgba(14, 16, 24, 0.78) !important;
   color: var(--muted) !important;
+  border-radius: 6px;
+  padding: 2px 7px !important;
+}
+.leaflet-bottom.leaflet-right {
+  right: auto;
+  left: 10px;
+  bottom: 10px;
 }
 .leaflet-control-attribution a {
   color: #8fd8e0 !important;
@@ -683,6 +693,9 @@ textarea {
 .map-pin.est {
   border-style: dashed;
   opacity: 0.8;
+}
+.map-pin.dim {
+  opacity: 0.24;
 }
 .map-tip {
   background: rgba(0, 0, 0, 0.82);
@@ -942,7 +955,7 @@ textarea {
 /* ---- Menus -------------------------------------------------------------------------------- */
 .menu {
   position: fixed;
-  z-index: 1000;
+  z-index: 1200;
   min-width: 220px;
   max-height: calc(100vh - 20px);
   overflow: auto;
@@ -1001,7 +1014,7 @@ textarea {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 500;
+  z-index: 1050;
   display: grid;
   place-items: center;
   background: rgba(4, 6, 10, 0.62);

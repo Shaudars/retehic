@@ -286,7 +286,6 @@ export function initInspector(root) {
           break;
         case "extmap":
           dropdown(b, [
-            { label: "Apple Maps", icon: "map", run: () => openExternal(store.externalMapURL("apple", n)) },
             { label: "Google Maps", icon: "globe", run: () => openExternal(store.externalMapURL("google", n)) },
             { label: "OpenStreetMap", icon: "map", run: () => openExternal(store.externalMapURL("osm", n)) },
           ]);

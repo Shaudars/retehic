@@ -33,7 +33,7 @@ function buildMenu(items, depth = 0) {
     if (item.submenu) {
       let sub = null;
       const openSub = () => {
-        if (sub) return;
+        if (sub && sub.isConnected) return;
         sub = buildMenu(item.submenu, depth + 1);
         document.body.appendChild(sub);
         openMenus.push(sub);

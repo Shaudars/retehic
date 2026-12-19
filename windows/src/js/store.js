@@ -480,8 +480,10 @@ class Store {
       this.notify("select");
     } else {
       const loc = this.resolvedLocation(target);
-      if (street && this.globeProvider === "globe") this.globeProvider = "osm";
+      const switchedProvider = street && this.globeProvider === "globe";
+      if (switchedProvider) this.globeProvider = "osm";
       this.globeFocus = { lat: loc.latitude, lon: loc.longitude, street, k: 4.5, n: this.globeFocus.n + 1 };
+      if (switchedProvider) this.notify("provider");
       this.notify("globe-focus");
       this.notify("select");
     }
