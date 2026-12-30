@@ -1,6 +1,6 @@
 name: Build and release
 
-# Every push to main (or a v* tag) builds both the macOS and Windows apps and publishes
+# Every push to main (or a v*/V* tag) builds both the macOS and Windows apps and publishes
 # a new GitHub Release + latest.json manifest so installed apps receive an in-app update
 # notification automatically—no terminal tagging required.
 
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "V*"]
     paths:
       - "VERSION"
       - "Package.swift"
@@ -40,7 +40,7 @@ jobs:
       - name: Determine release version
         id: calc
         run: |
-          BASE_VERSION="1.0.0"
+          BASE_VERSION="1.1.0"
           if [[ -f VERSION ]]; then
             RAW_VER="$(tr -d '[:space:]' < VERSION)"
             if [[ "$RAW_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -48,11 +48,11 @@ jobs:
             fi
           fi
 
-          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF:-}" == refs/tags/[vV]* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            VERSION="${TAG#v}"
+            VERSION="${TAG#[vV]}"
           else
-            HIGHEST_TAG_VER="$({ git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1; } || true)"
+            HIGHEST_TAG_VER="$({ git tag -l '[vV][0-9]*.[0-9]*.[0-9]*' | sed 's/^[vV]//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1; } || true)"
             if [[ -z "$HIGHEST_TAG_VER" ]]; then
               VERSION="$BASE_VERSION"
             elif [[ "$BASE_VERSION" != "$HIGHEST_TAG_VER" ]] && [[ "$(printf '%s\n%s\n' "$HIGHEST_TAG_VER" "$BASE_VERSION" | sort -V | tail -n 1)" == "$BASE_VERSION" ]]; then
@@ -63,7 +63,7 @@ jobs:
               IFS='.' read -r MAJOR MINOR PATCH <<< "$HIGHEST_TAG_VER"
               VERSION="${MAJOR}.${MINOR}.$(( PATCH + 1 ))"
             fi
-            TAG="v${VERSION}"
+            TAG="V${VERSION}"
           fi
 
           COMMIT_SHORT="$(git rev-parse --short=7 HEAD)"
@@ -81,7 +81,8 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-15
+    # Cross-compiles arm64-apple-macosx14.0 on macos-15-intel to avoid GitHub arm64 runner queue timeouts
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -95,7 +96,35 @@ jobs:
 
       - name: Sign ad hoc and zip
         run: |
-          # The custom Finder icon set during the build cannot be part of a signed bundle.
+          rm -f retehic.app/Icon?
+          xattr -cr retehic.app
+          codesign --force --deep --sign - retehic.app
+          codesign --verify --deep --strict retehic.app
+          ditto -c -k --keepParent retehic.app retehic-macos-apple-silicon.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retehic-macos
+          path: retehic-macos-apple-silicon.zip
+          if-no-files-found: error
+
+  macos_fallback:
+    needs: [version, macos]
+    if: always() && needs.version.result == 'success' && needs.macos.result == 'cancelled'
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build app (Apple Silicon fallback pool)
+        env:
+          RETEHIC_VERSION: ${{ needs.version.outputs.version }}
+          RETEHIC_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          export SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+          ./build.sh
+
+      - name: Sign ad hoc and zip
+        run: |
           rm -f retehic.app/Icon?
           xattr -cr retehic.app
           codesign --force --deep --sign - retehic.app
@@ -164,8 +193,11 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: needs.version.outputs.should_release == 'true'
-    needs: [version, macos, windows]
+    if: >-
+      always() &&
+      needs.version.outputs.should_release == 'true' &&
+      (needs.windows.result == 'success' || needs.macos.result == 'success' || needs.macos_fallback.result == 'success')
+    needs: [version, macos, macos_fallback, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -185,11 +217,28 @@ jobs:
           COMMIT_SUBJECT: ${{ needs.version.outputs.commit_subject }}
           TARGET_SHA: ${{ github.sha }}
         run: |
-          MAC_SHA="$(sha256sum dist/retehic-macos-apple-silicon.zip | awk '{print $1}')"
-          WIN_SETUP_SHA="$(sha256sum dist/retehic-windows-setup.exe | awk '{print $1}')"
-          WIN_PORT_SHA="$(sha256sum dist/retehic-windows-portable.exe | awk '{print $1}')"
+          MAC_URL=""
+          MAC_SHA=""
+          if [[ -f dist/retehic-macos-apple-silicon.zip ]]; then
+            MAC_SHA="$(sha256sum dist/retehic-macos-apple-silicon.zip | awk '{print $1}')"
+            MAC_URL="https://github.com/${GH_REPO}/releases/download/${REL_TAG}/retehic-macos-apple-silicon.zip"
+          fi
+
+          WIN_SETUP_URL=""
+          WIN_SETUP_SHA=""
+          if [[ -f dist/retehic-windows-setup.exe ]]; then
+            WIN_SETUP_SHA="$(sha256sum dist/retehic-windows-setup.exe | awk '{print $1}')"
+            WIN_SETUP_URL="https://github.com/${GH_REPO}/releases/download/${REL_TAG}/retehic-windows-setup.exe"
+          fi
+
+          WIN_PORT_URL=""
+          WIN_PORT_SHA=""
+          if [[ -f dist/retehic-windows-portable.exe ]]; then
+            WIN_PORT_SHA="$(sha256sum dist/retehic-windows-portable.exe | awk '{print $1}')"
+            WIN_PORT_URL="https://github.com/${GH_REPO}/releases/download/${REL_TAG}/retehic-windows-portable.exe"
+          fi
+
           PUB_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-          BASE_DL="https://github.com/${GH_REPO}/releases/download/${REL_TAG}"
           HTML_URL="https://github.com/${GH_REPO}/releases/tag/${REL_TAG}"
 
           jq -n \
@@ -199,11 +248,11 @@ jobs:
             --arg commit "$COMMIT_SHORT" \
             --arg notes "$COMMIT_SUBJECT" \
             --arg htmlUrl "$HTML_URL" \
-            --arg macUrl "${BASE_DL}/retehic-macos-apple-silicon.zip" \
+            --arg macUrl "$MAC_URL" \
             --arg macSha "$MAC_SHA" \
-            --arg winSetupUrl "${BASE_DL}/retehic-windows-setup.exe" \
+            --arg winSetupUrl "$WIN_SETUP_URL" \
             --arg winSetupSha "$WIN_SETUP_SHA" \
-            --arg winPortUrl "${BASE_DL}/retehic-windows-portable.exe" \
+            --arg winPortUrl "$WIN_PORT_URL" \
             --arg winPortSha "$WIN_PORT_SHA" \
             '{
               version: $version,
@@ -212,9 +261,9 @@ jobs:
               commit: $commit,
               notes: $notes,
               htmlUrl: $htmlUrl,
-              macos: { url: $macUrl, sha256: $macSha },
-              windowsInstaller: { url: $winSetupUrl, sha256: $winSetupSha },
-              windowsPortable: { url: $winPortUrl, sha256: $winPortSha }
+              macos: (if $macUrl != "" then { url: $macUrl, sha256: $macSha } else null end),
+              windowsInstaller: (if $winSetupUrl != "" then { url: $winSetupUrl, sha256: $winSetupSha } else null end),
+              windowsPortable: (if $winPortUrl != "" then { url: $winPortUrl, sha256: $winPortSha } else null end)
             }' > dist/latest.json
 
           NOTES_BODY="**Changes (${COMMIT_SHORT}):** ${COMMIT_SUBJECT}
@@ -227,12 +276,12 @@ jobs:
 
           if gh release view "$REL_TAG" >/dev/null 2>&1; then
             gh release upload "$REL_TAG" dist/* --clobber
-          elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+          elif [[ "${GITHUB_REF:-}" == refs/tags/[vV]* ]]; then
             gh release create "$REL_TAG" dist/* --verify-tag --latest \
-              --title "retehic $REL_TAG" \
+              --title "$REL_TAG" \
               --notes "$NOTES_BODY"
           else
             gh release create "$REL_TAG" dist/* --target "$TARGET_SHA" --latest \
-              --title "retehic $REL_TAG" \
+              --title "$REL_TAG" \
               --notes "$NOTES_BODY"
           fi

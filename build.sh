@@ -40,7 +40,37 @@ if [[ -d "$SCRIPT_DIR/OSINTcanva.icon" ]]; then
   cp -R "$SCRIPT_DIR/OSINTcanva.icon" "$APP_RESOURCES_DIR/OSINTcanva.icon"
 
   ICONSET_TMP="/tmp/retehic.iconset"
-  "$APP_MACOS_DIR/retehic" --generate-icon "$ICONSET_TMP" "$APP_BUNDLE"
+  if [[ "$(uname -m)" == "arm64" ]]; then
+    "$APP_MACOS_DIR/retehic" --generate-icon "$ICONSET_TMP" "$APP_BUNDLE"
+  else
+    ICONGEN_MAIN="/tmp/retehic_icongen_main.swift"
+    cat > "$ICONGEN_MAIN" <<'EOF'
+import AppKit
+import Foundation
+
+@main
+enum IconGenMain {
+    static func main() throws {
+        let args = CommandLine.arguments
+        if args.count >= 3 {
+            try AppIconRenderer.writeIconset(to: URL(fileURLWithPath: args[1]))
+            if let icon = AppIconRenderer.renderIcon(size: 1024) {
+                NSWorkspace.shared.setIcon(icon, forFile: args[2], options: [])
+            }
+        }
+    }
+}
+EOF
+    swiftc \
+      -sdk "$SDK_PATH" \
+      -target "$(uname -m)-apple-macosx14.0" \
+      -module-cache-path /tmp/swift-module-cache-host \
+      -parse-as-library \
+      "$SCRIPT_DIR/Sources/OSINTCanva/AppIconRenderer.swift" \
+      "$ICONGEN_MAIN" \
+      -o /tmp/retehic-icongen
+    /tmp/retehic-icongen "$ICONSET_TMP" "$APP_BUNDLE"
+  fi
   /usr/bin/iconutil -c icns "$ICONSET_TMP" -o "$APP_RESOURCES_DIR/AppIcon.icns" 2>/dev/null || true
   touch "$APP_BUNDLE"
 fi
