@@ -3,6 +3,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import CoreLocation
+import ImageIO
 
 enum SidebarSortOrder: String, CaseIterable, Identifiable {
     case category = "Category"
@@ -39,16 +40,86 @@ enum ExternalMapService: String, CaseIterable, Identifiable {
 }
 
 @MainActor
+final class GraphViewportState: ObservableObject {
+    @Published var zoomScale: CGFloat = 1.0
+    @Published var panOffset: CGSize = .zero
+    @Published var hoveredNodeId: UUID? = nil
+    @Published var physicsTick: UInt64 = 0
+}
+
+@MainActor
 final class GraphViewModel: ObservableObject {
     static let shared = GraphViewModel()
 
-    @Published var graph: InvestigationGraph
-    @Published var selectedNodeId: UUID?
-    @Published var hoveredNodeId: UUID?
-    @Published var connectingFromNodeId: UUID?
+    struct CategorizedSidebarNodes {
+        let base: [OSINTNode]
+        let groups: [OSINTNode]
+        let folders: [OSINTNode]
+        let points: [OSINTNode]
+    }
+
+    struct ResolvedEdgeIndex {
+        let edgeIndex: Int
+        let sourceIndex: Int
+        let targetIndex: Int
+        let restLength: Double
+    }
+
+    typealias ResolvedLocationTuple = (latitude: Double, longitude: Double, isExact: Bool, locationLabel: String)
+
+    let viewport = GraphViewportState()
+    private(set) var structuralRevision: UInt64 = 0
+    private var isSuppressingGraphPublish: Bool = false
+
+    var graph: InvestigationGraph {
+        willSet {
+            if !isSuppressingGraphPublish {
+                objectWillChange.send()
+            }
+        }
+        didSet {
+            if !isSuppressingGraphPublish {
+                invalidateGraphCaches()
+                let pinnedCount = graph.nodes.reduce(0) { $0 + ($1.isPinned ? 1 : 0) }
+                let baseCount = graph.nodes.reduce(0) { $0 + ($1.type == .base ? 1 : 0) }
+                if graph.nodes.count != lastPhysicsNodeCount ||
+                   graph.edges.count != lastPhysicsEdgeCount ||
+                   pinnedCount != lastPinnedNodeCount ||
+                   baseCount != lastBaseNodeCount {
+                    syncPhysicsSignature()
+                    wakePhysics()
+                }
+            }
+        }
+    }
+
+    @Published var selectedNodeId: UUID? {
+        didSet { structuralRevision &+= 1 }
+    }
+    @Published var connectingFromNodeId: UUID? {
+        didSet { structuralRevision &+= 1 }
+    }
+
+    var hoveredNodeId: UUID? {
+        get { viewport.hoveredNodeId }
+        set {
+            if viewport.hoveredNodeId != newValue {
+                viewport.hoveredNodeId = newValue
+            }
+        }
+    }
 
     // View mode: Graph vs 3D Globe / Map
-    @Published var viewMode: CanvasViewMode = .graph
+    @Published var viewMode: CanvasViewMode = .graph {
+        didSet {
+            if viewMode == .graph {
+                wakePhysics()
+            } else {
+                stopPhysicsTimer()
+                flushUnpublishedPhysicsMovementIfNeeded()
+            }
+        }
+    }
     @Published var globeProvider: GlobeMapProvider = .appleHybridGlobe
     @Published var isPlacingNodeLocationOnMap: Bool = false
 
@@ -60,71 +131,313 @@ final class GraphViewModel: ObservableObject {
     @Published var globeHeading: Double? = nil
     @Published var globeCameraTrigger: Int = 0
 
-    @Published var searchText: String = ""
-    @Published var activeTypeFilter: NodeType? = nil
-    @Published var onlyGeotaggedFilter: Bool = false
-    @Published var sidebarSortOrder: SidebarSortOrder = .category
-    @Published var isPhysicsEnabled: Bool = true
+    @Published var searchText: String = "" {
+        didSet {
+            if oldValue != searchText {
+                invalidateFilterAndSortCaches()
+            }
+        }
+    }
+    @Published var activeTypeFilter: NodeType? = nil {
+        didSet {
+            if oldValue != activeTypeFilter {
+                invalidateFilterAndSortCaches()
+            }
+        }
+    }
+    @Published var onlyGeotaggedFilter: Bool = false {
+        didSet {
+            if oldValue != onlyGeotaggedFilter {
+                invalidateFilterAndSortCaches()
+            }
+        }
+    }
+    @Published var sidebarSortOrder: SidebarSortOrder = .category {
+        didSet {
+            if oldValue != sidebarSortOrder {
+                cachedSortedFilteredNodes = nil
+            }
+        }
+    }
+    @Published var isPhysicsEnabled: Bool = true {
+        didSet {
+            if isPhysicsEnabled {
+                wakePhysics()
+            } else {
+                stopPhysicsTimer()
+                flushUnpublishedPhysicsMovementIfNeeded()
+            }
+        }
+    }
     @Published var showEdgeLabels: Bool = true
 
-    // Canvas transform state
-    @Published var zoomScale: CGFloat = 1.0
-    @Published var panOffset: CGSize = .zero
+    // Canvas transform state (forwarded to `viewport` so panning/zooming never invalidates Sidebars/Inspector)
+    var zoomScale: CGFloat {
+        get { viewport.zoomScale }
+        set {
+            if viewport.zoomScale != newValue {
+                viewport.zoomScale = newValue
+            }
+        }
+    }
+
+    var panOffset: CGSize {
+        get { viewport.panOffset }
+        set {
+            if viewport.panOffset != newValue {
+                viewport.panOffset = newValue
+            }
+        }
+    }
 
     private var timer: Timer?
     private var draggedNodeId: UUID?
+    private var physicsIdleFrames: Int = 0
+    private var hasUnpublishedPhysicsMovement: Bool = false
+    private var physicsFx: [Double] = []
+    private var physicsFy: [Double] = []
+    private var lastPhysicsNodeCount: Int = 0
+    private var lastPhysicsEdgeCount: Int = 0
+    private var lastPinnedNodeCount: Int = 0
+    private var lastBaseNodeCount: Int = 0
+
+    // Lazy derived caches
+    private var cachedNodeIndexById: [UUID: Int]?
+    private var cachedEdgeIndicesByNodeId: [UUID: [Int]]?
+    private var cachedAdjacencyByNodeId: [UUID: Set<UUID>]?
+    private var cachedResolvedEdgePairs: [ResolvedEdgeIndex]?
+    private var cachedExactLocationsById: [UUID: ResolvedLocationTuple]?
+    private var cachedExplicitOrParsedCoordById: [UUID: (lat: Double, lon: Double)]?
+    private var cachedGeotaggedCount: Int?
+    private var cachedFilterState: (hasActiveFilter: Bool, matchedIds: Set<UUID>)?
+    private var cachedCategorizedNodes: CategorizedSidebarNodes?
+    private var cachedSortedFilteredNodes: [OSINTNode]?
+
+    private static var pendingUpdateSessionURL: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("retehic-pending-update-session.osint.json")
+    }
 
     init() {
-        let initial = InvestigationGraph.sample()
+        let resumeURL = Self.pendingUpdateSessionURL
+        let initial: InvestigationGraph
+        if FileManager.default.fileExists(atPath: resumeURL.path),
+           let data = try? Data(contentsOf: resumeURL),
+           let restored = try? JSONDecoder().decode(InvestigationGraph.self, from: data) {
+            try? FileManager.default.removeItem(at: resumeURL)
+            initial = restored
+        } else {
+            initial = InvestigationGraph.sample()
+        }
         self.graph = initial
-        self.selectedNodeId = initial.nodes.first(where: { $0.type == .base })?.id
-        startPhysicsTimer()
+        self.selectedNodeId = initial.nodes.first(where: { $0.type == .base })?.id ?? initial.nodes.first?.id
+        syncPhysicsSignature()
+        wakePhysics()
+    }
+
+    func savePendingUpdateSession() {
+        if let data = try? JSONEncoder().encode(graph) {
+            try? data.write(to: Self.pendingUpdateSessionURL, options: .atomic)
+        }
+    }
+
+    private func syncPhysicsSignature() {
+        lastPhysicsNodeCount = graph.nodes.count
+        lastPhysicsEdgeCount = graph.edges.count
+        lastPinnedNodeCount = graph.nodes.reduce(0) { $0 + ($1.isPinned ? 1 : 0) }
+        lastBaseNodeCount = graph.nodes.reduce(0) { $0 + ($1.type == .base ? 1 : 0) }
+    }
+
+    private func invalidateGraphCaches() {
+        structuralRevision &+= 1
+        cachedNodeIndexById = nil
+        cachedEdgeIndicesByNodeId = nil
+        cachedAdjacencyByNodeId = nil
+        cachedResolvedEdgePairs = nil
+        cachedExactLocationsById = nil
+        cachedExplicitOrParsedCoordById = nil
+        cachedGeotaggedCount = nil
+        cachedFilterState = nil
+        cachedCategorizedNodes = nil
+        cachedSortedFilteredNodes = nil
+    }
+
+    private func invalidateFilterAndSortCaches() {
+        structuralRevision &+= 1
+        cachedFilterState = nil
+        cachedCategorizedNodes = nil
+        cachedSortedFilteredNodes = nil
+    }
+
+    private func ensureTopologyCache() {
+        guard cachedNodeIndexById == nil else { return }
+        let nodes = graph.nodes
+        let edges = graph.edges
+
+        var indexMap = Dictionary<UUID, Int>(minimumCapacity: nodes.count)
+        for (idx, node) in nodes.enumerated() {
+            indexMap[node.id] = idx
+        }
+
+        var edgeIndicesByNode = Dictionary<UUID, [Int]>(minimumCapacity: nodes.count)
+        var adjacency = Dictionary<UUID, Set<UUID>>(minimumCapacity: nodes.count)
+        var resolvedPairs: [ResolvedEdgeIndex] = []
+        resolvedPairs.reserveCapacity(edges.count)
+
+        let idealLengthBase = 175.0
+        let idealLengthPoint = 140.0
+
+        for (eIdx, edge) in edges.enumerated() {
+            edgeIndicesByNode[edge.sourceId, default: []].append(eIdx)
+            if edge.targetId != edge.sourceId {
+                edgeIndicesByNode[edge.targetId, default: []].append(eIdx)
+                adjacency[edge.sourceId, default: []].insert(edge.targetId)
+                adjacency[edge.targetId, default: []].insert(edge.sourceId)
+            }
+            if let sIdx = indexMap[edge.sourceId], let tIdx = indexMap[edge.targetId] {
+                let touchesBase = nodes[sIdx].type == .base || nodes[tIdx].type == .base
+                resolvedPairs.append(
+                    ResolvedEdgeIndex(
+                        edgeIndex: eIdx,
+                        sourceIndex: sIdx,
+                        targetIndex: tIdx,
+                        restLength: touchesBase ? idealLengthBase : idealLengthPoint
+                    )
+                )
+            }
+        }
+
+        cachedNodeIndexById = indexMap
+        cachedEdgeIndicesByNodeId = edgeIndicesByNode
+        cachedAdjacencyByNodeId = adjacency
+        cachedResolvedEdgePairs = resolvedPairs
+    }
+
+    private func ensureLocationCache() {
+        guard cachedExactLocationsById == nil else { return }
+        let nodes = graph.nodes
+        var exactMap = Dictionary<UUID, ResolvedLocationTuple>(minimumCapacity: nodes.count)
+        var explicitMap = Dictionary<UUID, (lat: Double, lon: Double)>(minimumCapacity: nodes.count)
+        var geotaggedCount = 0
+
+        for node in nodes {
+            if let lat = node.latitude, let lon = node.longitude {
+                geotaggedCount += 1
+                explicitMap[node.id] = (lat, lon)
+                let label = node.locationName.isEmpty
+                    ? String(format: "%.3f°, %.3f°", lat, lon)
+                    : node.locationName
+                exactMap[node.id] = (lat, lon, true, label)
+            } else if let parsed = node.parsedMetadataCoordinate {
+                geotaggedCount += 1
+                explicitMap[node.id] = parsed
+                let label = node.locationName.isEmpty
+                    ? String(format: "%.3f°, %.3f°", parsed.lat, parsed.lon)
+                    : node.locationName
+                exactMap[node.id] = (parsed.lat, parsed.lon, true, label)
+            } else if let known = Self.lookupKnownPlace(in: "\(node.label) \(node.subtitle) \(node.locationName)") {
+                exactMap[node.id] = (known.lat, known.lon, true, known.name)
+            }
+        }
+
+        cachedExactLocationsById = exactMap
+        cachedExplicitOrParsedCoordById = explicitMap
+        cachedGeotaggedCount = geotaggedCount
+    }
+
+    private func ensureFilterCache() -> (hasActiveFilter: Bool, matchedIds: Set<UUID>) {
+        if let existing = cachedFilterState {
+            return existing
+        }
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasActive = onlyGeotaggedFilter || activeTypeFilter != nil || !query.isEmpty
+        if !hasActive {
+            let state = (hasActiveFilter: false, matchedIds: Set<UUID>())
+            cachedFilterState = state
+            return state
+        }
+
+        ensureLocationCache()
+        let explicitMap = cachedExplicitOrParsedCoordById ?? [:]
+        var matched = Set<UUID>(minimumCapacity: graph.nodes.count)
+
+        for node in graph.nodes {
+            if onlyGeotaggedFilter && explicitMap[node.id] == nil {
+                continue
+            }
+            if let filter = activeTypeFilter, node.type != filter {
+                continue
+            }
+            if !query.isEmpty && !Self.nodeMatchesSearchQuery(node, query: query) {
+                continue
+            }
+            matched.insert(node.id)
+        }
+
+        let state = (hasActiveFilter: true, matchedIds: matched)
+        cachedFilterState = state
+        return state
+    }
+
+    private static func nodeMatchesSearchQuery(_ node: OSINTNode, query: String) -> Bool {
+        if node.label.localizedCaseInsensitiveContains(query) { return true }
+        if node.subtitle.localizedCaseInsensitiveContains(query) { return true }
+        if node.locationName.localizedCaseInsensitiveContains(query) { return true }
+        if node.notes.localizedCaseInsensitiveContains(query) { return true }
+        if node.type.rawValue.localizedCaseInsensitiveContains(query) { return true }
+        if node.metadata.contains(where: {
+            $0.key.localizedCaseInsensitiveContains(query) || $0.value.localizedCaseInsensitiveContains(query)
+        }) {
+            return true
+        }
+        if node.pictures.contains(where: { $0.title.localizedCaseInsensitiveContains(query) }) {
+            return true
+        }
+        if node.groupedNodes.contains(where: {
+            $0.label.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
+        }) {
+            return true
+        }
+        return false
+    }
+
+    func nodeIndex(for id: UUID) -> Int? {
+        ensureTopologyCache()
+        return cachedNodeIndexById?[id]
     }
 
     var selectedNode: OSINTNode? {
         get {
-            guard let id = selectedNodeId else { return nil }
-            return graph.nodes.first(where: { $0.id == id })
+            guard let id = selectedNodeId, let idx = nodeIndex(for: id) else { return nil }
+            return graph.nodes[idx]
         }
         set {
             guard let updated = newValue,
-                  let idx = graph.nodes.firstIndex(where: { $0.id == updated.id }) else { return }
+                  let idx = nodeIndex(for: updated.id) else { return }
             graph.nodes[idx] = updated
         }
     }
 
     func node(for id: UUID) -> OSINTNode? {
-        graph.nodes.first(where: { $0.id == id })
+        guard let idx = nodeIndex(for: id) else { return nil }
+        return graph.nodes[idx]
+    }
+
+    func neighbors(of nodeId: UUID) -> Set<UUID> {
+        ensureTopologyCache()
+        return cachedAdjacencyByNodeId?[nodeId] ?? []
+    }
+
+    func resolvedEdgeIndices() -> [ResolvedEdgeIndex] {
+        ensureTopologyCache()
+        return cachedResolvedEdgePairs ?? []
     }
 
     func matchesFilter(_ node: OSINTNode) -> Bool {
-        if onlyGeotaggedFilter && !node.hasExplicitCoordinates {
-            return false
-        }
-        if let filter = activeTypeFilter, node.type != filter {
-            return false
-        }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if query.isEmpty { return true }
-        if node.label.lowercased().contains(query) { return true }
-        if node.subtitle.lowercased().contains(query) { return true }
-        if node.locationName.lowercased().contains(query) { return true }
-        if node.notes.lowercased().contains(query) { return true }
-        if node.type.rawValue.lowercased().contains(query) { return true }
-        if node.metadata.contains(where: {
-            $0.key.lowercased().contains(query) || $0.value.lowercased().contains(query)
-        }) {
+        let state = ensureFilterCache()
+        if !state.hasActiveFilter {
             return true
         }
-        if node.pictures.contains(where: { $0.title.lowercased().contains(query) }) {
-            return true
-        }
-        if node.groupedNodes.contains(where: {
-            $0.label.lowercased().contains(query) || $0.subtitle.lowercased().contains(query)
-        }) {
-            return true
-        }
-        return false
+        return state.matchedIds.contains(node.id)
     }
 
     func sortedNodes(_ nodes: [OSINTNode]) -> [OSINTNode] {
@@ -134,23 +447,70 @@ final class GraphViewModel: ObservableObject {
         case .alphabetical:
             return nodes.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
         case .connections:
-            return nodes.sorted { connectedEdges(for: $0.id).count > connectedEdges(for: $1.id).count }
+            ensureTopologyCache()
+            return nodes.sorted { connectionCount(for: $0.id) > connectionCount(for: $1.id) }
         case .geotagged:
+            ensureLocationCache()
+            let explicitMap = cachedExplicitOrParsedCoordById ?? [:]
             return nodes.sorted {
-                if $0.hasExplicitCoordinates != $1.hasExplicitCoordinates {
-                    return $0.hasExplicitCoordinates && !$1.hasExplicitCoordinates
+                let lhsGeo = explicitMap[$0.id] != nil
+                let rhsGeo = explicitMap[$1.id] != nil
+                if lhsGeo != rhsGeo {
+                    return lhsGeo && !rhsGeo
                 }
                 return $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending
             }
         }
     }
 
+    func categorizedSidebarNodes() -> CategorizedSidebarNodes {
+        if let cached = cachedCategorizedNodes {
+            return cached
+        }
+        var base: [OSINTNode] = []
+        var groups: [OSINTNode] = []
+        var folders: [OSINTNode] = []
+        var points: [OSINTNode] = []
+
+        for node in graph.nodes where matchesFilter(node) {
+            switch node.type {
+            case .base: base.append(node)
+            case .group: groups.append(node)
+            case .folder: folders.append(node)
+            default: points.append(node)
+            }
+        }
+
+        let result = CategorizedSidebarNodes(base: base, groups: groups, folders: folders, points: points)
+        cachedCategorizedNodes = result
+        return result
+    }
+
+    func sortedFilteredSidebarNodes() -> [OSINTNode] {
+        if let cached = cachedSortedFilteredNodes {
+            return cached
+        }
+        let filtered = graph.nodes.filter { matchesFilter($0) }
+        let sorted = sortedNodes(filtered)
+        cachedSortedFilteredNodes = sorted
+        return sorted
+    }
+
     var geotaggedNodesCount: Int {
-        graph.nodes.filter(\.hasExplicitCoordinates).count
+        ensureLocationCache()
+        return cachedGeotaggedCount ?? 0
+    }
+
+    func connectionCount(for nodeId: UUID) -> Int {
+        ensureTopologyCache()
+        return cachedEdgeIndicesByNodeId?[nodeId]?.count ?? 0
     }
 
     func connectedEdges(for nodeId: UUID) -> [OSINTEdge] {
-        graph.edges.filter { $0.sourceId == nodeId || $0.targetId == nodeId }
+        ensureTopologyCache()
+        guard let indices = cachedEdgeIndicesByNodeId?[nodeId], !indices.isEmpty else { return [] }
+        let edges = graph.edges
+        return indices.compactMap { $0 < edges.count ? edges[$0] : nil }
     }
 
     func otherNode(in edge: OSINTEdge, from nodeId: UUID) -> OSINTNode? {
@@ -367,11 +727,10 @@ final class GraphViewModel: ObservableObject {
         panel.canChooseDirectories = false
 
         guard panel.runModal() == .OK,
-              let idx = graph.nodes.firstIndex(where: { $0.id == nodeId }) else { return }
+              let idx = nodeIndex(for: nodeId) else { return }
 
         for url in panel.urls {
-            if let image = NSImage(contentsOf: url),
-               let compressed = compressedJPEGData(from: image) {
+            if let compressed = compressedJPEGData(from: url) {
                 let title = url.deletingPathExtension().lastPathComponent
                 let pic = NodePicture(title: title, imageData: compressed)
                 graph.nodes[idx].pictures.append(pic)
@@ -426,8 +785,36 @@ final class GraphViewModel: ObservableObject {
         }
     }
 
-    private func compressedJPEGData(from image: NSImage) -> Data? {
-        guard let tiff = image.tiffRepresentation,
+    private func compressedJPEGData(from url: URL) -> Data? {
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithURL(url as CFURL, srcOpts as CFDictionary) {
+            let maxAllowedPixelSize = 2048
+            var maxDim = 0
+            if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+                let w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+                let h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+                maxDim = max(w, h)
+            }
+            let cgImage: CGImage?
+            if maxDim > 0 {
+                let thumbOpts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: min(maxDim, maxAllowedPixelSize)
+                ]
+                cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary)
+            } else {
+                cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            }
+            if let cgImage {
+                let bitmap = NSBitmapImageRep(cgImage: cgImage)
+                if let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.82]) {
+                    return jpeg
+                }
+            }
+        }
+        guard let image = NSImage(contentsOf: url),
+              let tiff = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
         return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.82])
     }
@@ -468,16 +855,23 @@ final class GraphViewModel: ObservableObject {
 
     func beginDraggingNode(_ id: UUID, to position: CGPoint) {
         draggedNodeId = id
-        guard let idx = graph.nodes.firstIndex(where: { $0.id == id }) else { return }
+        guard let idx = nodeIndex(for: id) else { return }
+        isSuppressingGraphPublish = true
         graph.nodes[idx].x = position.x
         graph.nodes[idx].y = position.y
         graph.nodes[idx].vx = 0
         graph.nodes[idx].vy = 0
+        isSuppressingGraphPublish = false
+        hasUnpublishedPhysicsMovement = true
+        viewport.physicsTick &+= 1
+        wakePhysics()
     }
 
     func endDraggingNode(_ id: UUID) {
         if draggedNodeId == id {
             draggedNodeId = nil
+            flushUnpublishedPhysicsMovementIfNeeded()
+            wakePhysics()
         }
     }
 
@@ -604,45 +998,33 @@ final class GraphViewModel: ObservableObject {
         graph.nodes[idx].locationName = ""
     }
 
+    func isExactLocation(for node: OSINTNode) -> Bool {
+        ensureLocationCache()
+        return cachedExactLocationsById?[node.id] != nil
+    }
+
     /// Resolves a coordinate on the Globe/Map for EVERY node in the graph.
     /// Nodes with explicit coordinates or coordinate metadata use their exact lat/lon.
     /// Nodes without explicit coordinates are positioned around their connected anchor/base node
     /// so all nodes and links are visible on the globe at all times.
     func resolvedLocation(for node: OSINTNode) -> (latitude: Double, longitude: Double, isExact: Bool, locationLabel: String) {
-        if let lat = node.latitude, let lon = node.longitude {
-            let label = node.locationName.isEmpty
-                ? String(format: "%.3f°, %.3f°", lat, lon)
-                : node.locationName
-            return (lat, lon, true, label)
-        }
-
-        if let parsed = node.parsedMetadataCoordinate {
-            let label = node.locationName.isEmpty
-                ? String(format: "%.3f°, %.3f°", parsed.lat, parsed.lon)
-                : node.locationName
-            return (parsed.lat, parsed.lon, true, label)
-        }
-
-        if let known = Self.lookupKnownPlace(in: "\(node.label) \(node.subtitle) \(node.locationName)") {
-            return (known.lat, known.lon, true, known.name)
+        ensureLocationCache()
+        if let exact = cachedExactLocationsById?[node.id] {
+            return exact
         }
 
         // Fallback: position relative to an explicit neighbor or base node so every node appears on the globe
         var anchorLat = 56.9496
         var anchorLon = 24.1052
 
+        let explicitMap = cachedExplicitOrParsedCoordById ?? [:]
         let neighborEdges = connectedEdges(for: node.id)
         for edge in neighborEdges {
-            if let neighbor = otherNode(in: edge, from: node.id) {
-                if let nLat = neighbor.latitude, let nLon = neighbor.longitude {
-                    anchorLat = nLat
-                    anchorLon = nLon
-                    break
-                } else if let nParsed = neighbor.parsedMetadataCoordinate {
-                    anchorLat = nParsed.lat
-                    anchorLon = nParsed.lon
-                    break
-                }
+            let otherId = edge.sourceId == node.id ? edge.targetId : edge.sourceId
+            if let anchor = explicitMap[otherId] {
+                anchorLat = anchor.lat
+                anchorLon = anchor.lon
+                break
             }
         }
 
@@ -736,126 +1118,189 @@ final class GraphViewModel: ObservableObject {
             longitude: 24.1052,
             locationName: "Riga, Latvia"
         )
+        hasUnpublishedPhysicsMovement = false
         graph = InvestigationGraph(title: "New Investigation", nodes: [baseNode], edges: [])
         selectedNodeId = baseNode.id
         connectingFromNodeId = nil
         resetView()
+        wakePhysics()
     }
 
     func loadSampleGraph() {
+        hasUnpublishedPhysicsMovement = false
         graph = InvestigationGraph.sample()
         selectedNodeId = graph.nodes.first(where: { $0.type == .base })?.id
         connectingFromNodeId = nil
         resetView()
+        wakePhysics()
     }
 
-    // MARK: - Force-Directed Simulation (Obsidian Style)
+    // MARK: - Force-Directed Simulation (Obsidian Style, Auto-Sleeping)
 
-    private func startPhysicsTimer() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+    func wakePhysics() {
+        physicsIdleFrames = 0
+        guard isPhysicsEnabled, viewMode == .graph, graph.nodes.count > 1 else {
+            stopPhysicsTimer()
+            return
+        }
+        guard timer == nil else { return }
+        let newTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 self?.stepPhysics()
             }
+        }
+        newTimer.tolerance = 0.002
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
+    }
+
+    private func stopPhysicsTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func flushUnpublishedPhysicsMovementIfNeeded() {
+        if hasUnpublishedPhysicsMovement {
+            hasUnpublishedPhysicsMovement = false
+            structuralRevision &+= 1
+            objectWillChange.send()
         }
     }
 
     func stepPhysics() {
-        guard isPhysicsEnabled, viewMode == .graph, graph.nodes.count > 1 else { return }
-
         let count = graph.nodes.count
-        var fx = Array(repeating: 0.0, count: count)
-        var fy = Array(repeating: 0.0, count: count)
+        guard isPhysicsEnabled, viewMode == .graph, count > 1 else {
+            stopPhysicsTimer()
+            flushUnpublishedPhysicsMovementIfNeeded()
+            return
+        }
 
-        let repulsionStrength = 9500.0
-        let springStrength = 0.038
-        let idealLengthBase = 175.0
-        let idealLengthPoint = 140.0
-        let centerGravity = 0.004
-        let damping = 0.80
+        let edgePairs = resolvedEdgeIndices()
 
-        // 1. All-pairs Coulomb repulsion
-        for i in 0..<count {
-            for j in (i + 1)..<count {
-                let dx = graph.nodes[j].x - graph.nodes[i].x
-                let dy = graph.nodes[j].y - graph.nodes[i].y
-                let distSq = max(dx * dx + dy * dy, 400.0)
-                let dist = sqrt(distSq)
-                let force = repulsionStrength / distSq
-                let ux = dx / dist
-                let uy = dy / dist
-
-                fx[i] -= ux * force
-                fy[i] -= uy * force
-                fx[j] += ux * force
-                fy[j] += uy * force
+        var fx: [Double] = []
+        var fy: [Double] = []
+        swap(&fx, &physicsFx)
+        swap(&fy, &physicsFy)
+        if fx.count != count {
+            fx = Array(repeating: 0.0, count: count)
+            fy = Array(repeating: 0.0, count: count)
+        } else {
+            fx.withUnsafeMutableBufferPointer { buf in
+                for i in 0..<count { buf[i] = 0.0 }
+            }
+            fy.withUnsafeMutableBufferPointer { buf in
+                for i in 0..<count { buf[i] = 0.0 }
             }
         }
 
-        // 2. Hooke spring attraction along edges
-        let indexById = Dictionary(uniqueKeysWithValues: graph.nodes.enumerated().map { ($1.id, $0) })
-        for edge in graph.edges {
-            guard let i = indexById[edge.sourceId], let j = indexById[edge.targetId] else { continue }
-            let dx = graph.nodes[j].x - graph.nodes[i].x
-            let dy = graph.nodes[j].y - graph.nodes[i].y
-            let dist = max(sqrt(dx * dx + dy * dy), 1.0)
-            let touchesBase = graph.nodes[i].type == .base || graph.nodes[j].type == .base
-            let restLength = touchesBase ? idealLengthBase : idealLengthPoint
-            let displacement = dist - restLength
-            let force = springStrength * displacement
-            let ux = dx / dist
-            let uy = dy / dist
+        let repulsionStrength = 9500.0
+        let springStrength = 0.038
+        let centerGravity = 0.004
+        let damping = 0.80
 
-            fx[i] += ux * force
-            fy[i] += uy * force
-            fx[j] -= ux * force
-            fy[j] -= uy * force
+        graph.nodes.withUnsafeBufferPointer { nodesBuf in
+            fx.withUnsafeMutableBufferPointer { fxBuf in
+                fy.withUnsafeMutableBufferPointer { fyBuf in
+                    // 1. All-pairs Coulomb repulsion
+                    for i in 0..<count {
+                        let xi = nodesBuf[i].x
+                        let yi = nodesBuf[i].y
+                        var fxi = fxBuf[i]
+                        var fyi = fyBuf[i]
+
+                        if i + 1 < count {
+                            for j in (i + 1)..<count {
+                                let dx = nodesBuf[j].x - xi
+                                let dy = nodesBuf[j].y - yi
+                                let distSq = max(dx * dx + dy * dy, 400.0)
+                                let scalar = repulsionStrength / (distSq * sqrt(distSq))
+                                let dfx = dx * scalar
+                                let dfy = dy * scalar
+
+                                fxi -= dfx
+                                fyi -= dfy
+                                fxBuf[j] += dfx
+                                fyBuf[j] += dfy
+                            }
+                        }
+
+                        // 3. Gentle pull toward origin (folded into outer loop pass)
+                        fxBuf[i] = fxi - xi * centerGravity
+                        fyBuf[i] = fyi - yi * centerGravity
+                    }
+
+                    // 2. Hooke spring attraction along pre-indexed edges
+                    for pair in edgePairs {
+                        let i = pair.sourceIndex
+                        let j = pair.targetIndex
+                        let dx = nodesBuf[j].x - nodesBuf[i].x
+                        let dy = nodesBuf[j].y - nodesBuf[i].y
+                        let dist = max(sqrt(dx * dx + dy * dy), 1.0)
+                        let scalar = (springStrength * (dist - pair.restLength)) / dist
+                        let dfx = dx * scalar
+                        let dfy = dy * scalar
+
+                        fxBuf[i] += dfx
+                        fyBuf[i] += dfy
+                        fxBuf[j] -= dfx
+                        fyBuf[j] -= dfy
+                    }
+                }
+            }
         }
 
-        // 3. Gentle pull toward origin
-        for i in 0..<count {
-            fx[i] -= graph.nodes[i].x * centerGravity
-            fy[i] -= graph.nodes[i].y * centerGravity
-        }
-
-        // 4. Integrate velocities and positions (only publish if a node actually moved)
-        var updatedNodes = graph.nodes
+        // 4. Integrate velocities and positions in-place without triggering Sidebar/Inspector rebuilds
+        isSuppressingGraphPublish = true
         var didMove = false
+        let activeDraggedId = draggedNodeId
 
         for i in 0..<count {
-            let node = updatedNodes[i]
-            if node.isPinned || node.id == draggedNodeId {
-                if updatedNodes[i].vx != 0 || updatedNodes[i].vy != 0 {
-                    updatedNodes[i].vx = 0
-                    updatedNodes[i].vy = 0
+            if graph.nodes[i].isPinned || graph.nodes[i].id == activeDraggedId {
+                if graph.nodes[i].vx != 0 || graph.nodes[i].vy != 0 {
+                    graph.nodes[i].vx = 0
+                    graph.nodes[i].vy = 0
                 }
                 continue
             }
 
-            var vx = (node.vx + fx[i]) * damping
-            var vy = (node.vy + fy[i]) * damping
+            var vx = (graph.nodes[i].vx + fx[i]) * damping
+            var vy = (graph.nodes[i].vy + fy[i]) * damping
 
-            let speed = sqrt(vx * vx + vy * vy)
+            let speedSq = vx * vx + vy * vy
             let maxSpeed = 12.0
-            if speed > maxSpeed {
-                vx = (vx / speed) * maxSpeed
-                vy = (vy / speed) * maxSpeed
-            }
-
-            if speed < 0.04 {
-                updatedNodes[i].vx = 0
-                updatedNodes[i].vy = 0
+            if speedSq > maxSpeed * maxSpeed {
+                let scale = maxSpeed / sqrt(speedSq)
+                vx *= scale
+                vy *= scale
+            } else if speedSq < 0.0016 { // 0.04^2
+                if graph.nodes[i].vx != 0 || graph.nodes[i].vy != 0 {
+                    graph.nodes[i].vx = 0
+                    graph.nodes[i].vy = 0
+                }
                 continue
             }
 
-            updatedNodes[i].vx = vx
-            updatedNodes[i].vy = vy
-            updatedNodes[i].x += vx
-            updatedNodes[i].y += vy
+            graph.nodes[i].vx = vx
+            graph.nodes[i].vy = vy
+            graph.nodes[i].x += vx
+            graph.nodes[i].y += vy
             didMove = true
         }
+        isSuppressingGraphPublish = false
+
+        swap(&fx, &physicsFx)
+        swap(&fy, &physicsFy)
 
         if didMove {
-            graph.nodes = updatedNodes
+            physicsIdleFrames = 0
+            hasUnpublishedPhysicsMovement = true
+            viewport.physicsTick &+= 1
+        } else if activeDraggedId == nil {
+            physicsIdleFrames += 1
+            if physicsIdleFrames >= 3 {
+                stopPhysicsTimer()
+                flushUnpublishedPhysicsMovementIfNeeded()
+            }
         }
     }
 
@@ -890,10 +1335,12 @@ final class GraphViewModel: ObservableObject {
             do {
                 let data = try Data(contentsOf: url)
                 let decoded = try JSONDecoder().decode(InvestigationGraph.self, from: data)
+                self.hasUnpublishedPhysicsMovement = false
                 self.graph = decoded
                 self.selectedNodeId = decoded.nodes.first?.id
                 self.connectingFromNodeId = nil
                 resetView()
+                wakePhysics()
             } catch {
                 NSSound.beep()
             }

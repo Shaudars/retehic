@@ -99,7 +99,9 @@ struct InspectorSidebarView: View {
     private func headerSection(for node: OSINTNode) -> some View {
         HStack(spacing: 12) {
             ZStack {
-                if node.type != .folder, let firstPic = node.pictures.first, let nsImg = firstPic.nsImage {
+                if node.type != .folder,
+                   let firstPic = node.pictures.first,
+                   let nsImg = firstPic.thumbnail(maxPixelSize: 96) ?? firstPic.nsImage {
                     Image(nsImage: nsImg)
                         .resizable()
                         .scaledToFill()
@@ -232,7 +234,7 @@ struct InspectorSidebarView: View {
     private func pictureThumbnailCard(pic: NodePicture, isPrimary: Bool, in node: OSINTNode) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             ZStack(alignment: .topTrailing) {
-                if let nsImg = pic.nsImage {
+                if let nsImg = pic.thumbnail(maxPixelSize: 280) ?? pic.nsImage {
                     Image(nsImage: nsImg)
                         .resizable()
                         .scaledToFill()

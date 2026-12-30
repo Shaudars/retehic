@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject private var viewModel = GraphViewModel.shared
+    @ObservedObject private var updater = AppUpdater.shared
     @State private var showInspector: Bool = true
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var expandedGroupIds: Set<UUID> = []
@@ -61,6 +62,15 @@ struct ContentView: View {
             }
         }
         .navigationTitle("retehic — \(viewModel.graph.title)")
+        .task {
+            updater.startAutomaticChecks()
+        }
+        .overlay(alignment: .topTrailing) {
+            UpdateNotificationOverlay(updater: updater)
+                .padding(.top, 12)
+                .padding(.trailing, 16)
+                .zIndex(50)
+        }
         .onChange(of: viewModel.selectedNodeId) { _, newValue in
             if newValue != nil && !showInspector {
                 withAnimation(.spring(duration: 0.25)) {
@@ -252,9 +262,29 @@ struct ContentView: View {
                 )
             }
 
-            // Group 3 (Separate): File Menu & Inspector Sidebar Toggle
+            // Group 3 (Separate): Update Pill, File Menu & Inspector Sidebar Toggle
             ToolbarItem(id: "workspace-file-and-inspector", placement: .primaryAction) {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    if let update = updater.availableUpdate {
+                        Button {
+                            updater.showUpdateBanner()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.black)
+                                Text("Update \(update.tag)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.black)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Color.cyan, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .delayedHoverName("Install retehic \(update.tag)")
+                    }
+
                     Menu {
                         Button {
                             viewModel.saveToFile()
@@ -266,6 +296,19 @@ struct ContentView: View {
                             viewModel.openFromFile()
                         } label: {
                             Label("Import Investigation (.json)…", systemImage: "square.and.arrow.down")
+                        }
+
+                        Divider()
+
+                        Button {
+                            Task { await updater.checkForUpdates(userInitiated: true) }
+                        } label: {
+                            Label(
+                                updater.availableUpdate != nil
+                                    ? "Update Available (\(updater.availableUpdate?.tag ?? ""))…"
+                                    : "Check for Updates… (v\(updater.currentVersion))",
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
                         }
 
                         Divider()
@@ -486,12 +529,11 @@ struct ContentView: View {
             // 2. Categorized or Sorted Node List
             List(selection: $viewModel.selectedNodeId) {
                 if viewModel.sidebarSortOrder == .category {
-                    let baseNodes = viewModel.graph.nodes.filter { $0.type == .base && viewModel.matchesFilter($0) }
-                    let groupNodes = viewModel.graph.nodes.filter { $0.type == .group && viewModel.matchesFilter($0) }
-                    let folderNodes = viewModel.graph.nodes.filter { $0.type == .folder && viewModel.matchesFilter($0) }
-                    let pointNodes = viewModel.graph.nodes.filter {
-                        !$0.type.isBase && !$0.type.isGroupContainer && viewModel.matchesFilter($0)
-                    }
+                    let categorized = viewModel.categorizedSidebarNodes()
+                    let baseNodes = categorized.base
+                    let groupNodes = categorized.groups
+                    let folderNodes = categorized.folders
+                    let pointNodes = categorized.points
 
                     Section {
                         ForEach(baseNodes) { node in
@@ -590,7 +632,7 @@ struct ContentView: View {
                         }
                     }
                 } else {
-                    let filtered = viewModel.sortedNodes(viewModel.graph.nodes.filter { viewModel.matchesFilter($0) })
+                    let filtered = viewModel.sortedFilteredSidebarNodes()
                     Section("Sorted by \(viewModel.sidebarSortOrder.rawValue) (\(filtered.count))") {
                         ForEach(filtered) { node in
                             sidebarRow(for: node)
@@ -735,13 +777,103 @@ struct ContentView: View {
 
     @ViewBuilder
     private func sidebarRow(for node: OSINTNode) -> some View {
-        let edgeCount = viewModel.connectedEdges(for: node.id).count
-        let loc = viewModel.resolvedLocation(for: node)
+        let edgeCount = viewModel.connectionCount(for: node.id)
+        let isExactLoc = viewModel.isExactLocation(for: node)
+        let isGroupExpanded = node.type == .group && expandedGroupIds.contains(node.id)
 
+        SidebarNodeRowContentView(
+            node: node,
+            edgeCount: edgeCount,
+            isExactLocation: isExactLoc,
+            isGroupExpanded: isGroupExpanded,
+            onToggleGroupExpand: {
+                if expandedGroupIds.contains(node.id) {
+                    expandedGroupIds.remove(node.id)
+                } else {
+                    expandedGroupIds.insert(node.id)
+                }
+            }
+        )
+        .equatable()
+        .contextMenu {
+            Button {
+                viewModel.viewMode = .graph
+                viewModel.focusOnNode(node.id)
+            } label: {
+                Label("Center on Graph Canvas", systemImage: "scope")
+            }
+
+            Button {
+                withAnimation(.spring(duration: 0.25)) {
+                    viewModel.viewMode = .globe
+                }
+                viewModel.focusOnNode(node.id, zoomToStreetLevel: true)
+            } label: {
+                Label("Fly to Node on 3D Globe / Map", systemImage: "globe.europe.africa.fill")
+            }
+
+            Button {
+                SearchEngineWindowController.shared.openSearchWindow(initialQuery: node.label)
+            } label: {
+                Label("Investigate in OSINT Search Engine…", systemImage: "sparkle.magnifyingglass")
+            }
+
+            Divider()
+
+            Button {
+                viewModel.connectingFromNodeId = node.id
+            } label: {
+                Label("Connect to Another Node…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+            }
+
+            Button {
+                if let idx = viewModel.nodeIndex(for: node.id) {
+                    viewModel.graph.nodes[idx].isPinned.toggle()
+                }
+            } label: {
+                Label(node.isPinned ? "Unpin Position" : "Pin Position", systemImage: node.isPinned ? "pin.slash" : "pin.fill")
+            }
+
+            Divider()
+
+            Button(role: .destructive) {
+                viewModel.deleteNode(node.id)
+            } label: {
+                Label("Delete Node", systemImage: "trash")
+            }
+        }
+    }
+}
+
+private struct SidebarNodeRowContentView: View, Equatable {
+    let node: OSINTNode
+    let edgeCount: Int
+    let isExactLocation: Bool
+    let isGroupExpanded: Bool
+    let onToggleGroupExpand: () -> Void
+
+    static func == (lhs: SidebarNodeRowContentView, rhs: SidebarNodeRowContentView) -> Bool {
+        lhs.node.id == rhs.node.id &&
+        lhs.edgeCount == rhs.edgeCount &&
+        lhs.isExactLocation == rhs.isExactLocation &&
+        lhs.isGroupExpanded == rhs.isGroupExpanded &&
+        lhs.node.type == rhs.node.type &&
+        lhs.node.isPinned == rhs.node.isPinned &&
+        lhs.node.label == rhs.node.label &&
+        lhs.node.subtitle == rhs.node.subtitle &&
+        lhs.node.locationName == rhs.node.locationName &&
+        lhs.node.groupedNodes.count == rhs.node.groupedNodes.count &&
+        lhs.node.pictures.count == rhs.node.pictures.count &&
+        lhs.node.pictures.first?.id == rhs.node.pictures.first?.id
+    }
+
+    var body: some View {
         HStack(spacing: 8) {
             // Node Avatar or Colored Badge Icon
             ZStack {
-                if node.type != .folder, let firstPic = node.pictures.first, let nsImg = firstPic.nsImage {
+                if node.type != .folder,
+                   let firstPic = node.pictures.first,
+                   let nsImg = firstPic.thumbnail(maxPixelSize: 64) ?? firstPic.nsImage {
                     Image(nsImage: nsImg)
                         .resizable()
                         .scaledToFill()
@@ -803,14 +935,8 @@ struct ContentView: View {
             // Trailing Status Badges (Expand Group, Geolocation, Link Degree)
             HStack(spacing: 4) {
                 if node.type == .group && !node.groupedNodes.isEmpty {
-                    Button {
-                        if expandedGroupIds.contains(node.id) {
-                            expandedGroupIds.remove(node.id)
-                        } else {
-                            expandedGroupIds.insert(node.id)
-                        }
-                    } label: {
-                        Image(systemName: expandedGroupIds.contains(node.id) ? "chevron.down.circle.fill" : "chevron.right.circle")
+                    Button(action: onToggleGroupExpand) {
+                        Image(systemName: isGroupExpanded ? "chevron.down.circle.fill" : "chevron.right.circle")
                             .font(.system(size: 11))
                             .foregroundStyle(NodeType.group.color)
                     }
@@ -818,7 +944,7 @@ struct ContentView: View {
                     .delayedHoverName("Toggle Combined Group Members")
                 }
 
-                if loc.isExact {
+                if isExactLocation {
                     Image(systemName: "globe.europe.africa.fill")
                         .font(.system(size: 10))
                         .foregroundStyle(.cyan)
@@ -839,52 +965,5 @@ struct ContentView: View {
             }
         }
         .padding(.vertical, 2.5)
-        .contextMenu {
-            Button {
-                viewModel.viewMode = .graph
-                viewModel.focusOnNode(node.id)
-            } label: {
-                Label("Center on Graph Canvas", systemImage: "scope")
-            }
-
-            Button {
-                withAnimation(.spring(duration: 0.25)) {
-                    viewModel.viewMode = .globe
-                }
-                viewModel.focusOnNode(node.id, zoomToStreetLevel: true)
-            } label: {
-                Label("Fly to Node on 3D Globe / Map", systemImage: "globe.europe.africa.fill")
-            }
-
-            Button {
-                SearchEngineWindowController.shared.openSearchWindow(initialQuery: node.label)
-            } label: {
-                Label("Investigate in OSINT Search Engine…", systemImage: "sparkle.magnifyingglass")
-            }
-
-            Divider()
-
-            Button {
-                viewModel.connectingFromNodeId = node.id
-            } label: {
-                Label("Connect to Another Node…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-            }
-
-            Button {
-                if let idx = viewModel.graph.nodes.firstIndex(where: { $0.id == node.id }) {
-                    viewModel.graph.nodes[idx].isPinned.toggle()
-                }
-            } label: {
-                Label(node.isPinned ? "Unpin Position" : "Pin Position", systemImage: node.isPinned ? "pin.slash" : "pin.fill")
-            }
-
-            Divider()
-
-            Button(role: .destructive) {
-                viewModel.deleteNode(node.id)
-            } label: {
-                Label("Delete Node", systemImage: "trash")
-            }
-        }
     }
 }

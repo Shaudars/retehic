@@ -7,7 +7,14 @@ import AVFoundation
 
 struct LiveActionsHudOverlay: View {
     @ObservedObject var store: LiveActionsStore
+    @ObservedObject private var telemetry: LiveCameraTelemetry
     let trailingHudInset: CGFloat
+
+    init(store: LiveActionsStore, trailingHudInset: CGFloat) {
+        self.store = store
+        self.telemetry = store.telemetry
+        self.trailingHudInset = trailingHudInset
+    }
 
     var body: some View {
         let accent = LiveActionsStore.hudAccentColor
@@ -86,15 +93,16 @@ struct LiveActionsHudOverlay: View {
                                 .foregroundStyle(.white.opacity(0.88))
 
                             if usableWidth >= 520 {
-                                Text("\(LiveActionsStore.formatDMS(store.cameraLat, isLat: true))  \(LiveActionsStore.formatDMS(store.cameraLon, isLat: false))")
+                                let snap = telemetry.current
+                                Text("\(LiveActionsStore.formatDMS(snap.lat, isLat: true))  \(LiveActionsStore.formatDMS(snap.lon, isLat: false))")
                                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(.white.opacity(0.75))
 
-                                Text("ALT \(LiveActionsStore.formatAltitude(store.cameraAltitudeMeters))")
+                                Text("ALT \(LiveActionsStore.formatAltitude(snap.altitudeMeters))")
                                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(accent.opacity(0.92))
 
-                                Text(String(format: "HDG %03.0f°", store.cameraHeading))
+                                Text(String(format: "HDG %03.0f°", snap.heading))
                                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(.white.opacity(0.75))
                             }
@@ -141,11 +149,13 @@ struct LiveActionsHudOverlay: View {
         .allowsHitTesting(false)
     }
 
-    private static func zuluString(from date: Date) -> String {
-        let df = DateFormatter()
-        df.timeZone = TimeZone(secondsFromGMT: 0)
-        df.dateFormat = "HH:mm:ss'Z'"
-        return df.string(from: date)
+    fileprivate static func zuluString(from date: Date) -> String {
+        let totalSeconds = Int(floor(date.timeIntervalSince1970))
+        let daySec = ((totalSeconds % 86400) + 86400) % 86400
+        let h = daySec / 3600
+        let m = (daySec % 3600) / 60
+        let s = daySec % 60
+        return String(format: "%02d:%02d:%02dZ", h, m, s)
     }
 }
 
@@ -825,8 +835,14 @@ struct LivePublicCameraViewerCard: View {
 
         do {
             let (data, response) = try await store.session.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-                  let img = NSImage(data: data) else {
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                if frameImage == nil {
+                    frameError = "Camera feed temporarily offline."
+                }
+                return
+            }
+            let cgImg = await Self.decodeFrameCGImageOffMain(data)
+            guard let img = cgImg.map({ NSImage(cgImage: $0, size: NSSize(width: CGFloat($0.width), height: CGFloat($0.height))) }) ?? NSImage(data: data) else {
                 if frameImage == nil {
                     frameError = "Camera feed temporarily offline."
                 }
@@ -843,11 +859,12 @@ struct LivePublicCameraViewerCard: View {
         }
     }
 
+    nonisolated private static func decodeFrameCGImageOffMain(_ data: Data) async -> CGImage? {
+        NodeImageCache.decodeCGImage(from: data, maxPixelSize: 1280)
+    }
+
     private static func utcTime(_ date: Date) -> String {
-        let df = DateFormatter()
-        df.timeZone = TimeZone(secondsFromGMT: 0)
-        df.dateFormat = "HH:mm:ss'Z'"
-        return df.string(from: date)
+        LiveActionsHudOverlay.zuluString(from: date)
     }
 }
 
@@ -1052,9 +1069,19 @@ struct LiveActionTelemetryCard: View {
 struct LiveActionsProximitySweepCard: View {
     @ObservedObject var store: LiveActionsStore
     @ObservedObject var viewModel: GraphViewModel
+    @ObservedObject private var telemetry: LiveCameraTelemetry
+
+    init(store: LiveActionsStore, viewModel: GraphViewModel) {
+        self.store = store
+        self.viewModel = viewModel
+        self.telemetry = store.telemetry
+    }
 
     var body: some View {
-        let anchor = store.proximityAnchor(in: viewModel)
+        let camSnap = telemetry.current
+        let anchor: (label: String, lat: Double, lon: Double) = viewModel.selectedNode == nil
+            ? ("Camera Center", camSnap.lat, camSnap.lon)
+            : store.proximityAnchor(in: viewModel)
         let nearby = store.nearbySignals(in: viewModel)
         let accent = LiveActionsStore.hudAccentColor
 

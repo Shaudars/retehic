@@ -289,7 +289,9 @@ struct GlobeNodeBadgeView: View {
                         .shadow(color: node.type.color.opacity(0.85), radius: isSelected ? 9 : 5)
                 }
 
-                if let firstPic = node.pictures.first, let nsImg = firstPic.nsImage, node.type != .folder {
+                if let firstPic = node.pictures.first,
+                   node.type != .folder,
+                   let nsImg = firstPic.thumbnail(maxPixelSize: 128) ?? firstPic.nsImage {
                     Image(nsImage: nsImg)
                         .resizable()
                         .scaledToFill()
@@ -378,6 +380,7 @@ struct GlobeNodeBadgeView: View {
 
 struct GlobeMapRepresentable: NSViewRepresentable {
     @ObservedObject var viewModel: GraphViewModel
+    @ObservedObject var viewport: GraphViewportState
     @ObservedObject var liveActions: LiveActionsStore
     let onMapCoordinateClick: (CLLocationCoordinate2D) -> Void
 
@@ -504,6 +507,12 @@ struct GlobeMapRepresentable: NSViewRepresentable {
         private var lastTelemetryUpdate: Date = .distantPast
         private var lastAircraftFetchCenter: CLLocationCoordinate2D? = nil
         private var lastCameraRankCenter: CLLocationCoordinate2D? = nil
+        private var hasSyncedNodesOnce: Bool = false
+        private var lastSyncedGraphRevision: UInt64 = .max
+        private var lastSyncedHoverId: UUID? = nil
+        private var hasSyncedSignalsOnce: Bool = false
+        private var lastSyncedSignalsRevision: UInt64 = .max
+        private var lastSyncedRadarGraphRevision: UInt64 = .max
 
         init(parent: GlobeMapRepresentable) {
             self.parent = parent
@@ -544,8 +553,17 @@ struct GlobeMapRepresentable: NSViewRepresentable {
 
         func syncAnnotationsAndOverlays(on mapView: MKMapView) {
             let vm = parent.viewModel
+            let rev = vm.structuralRevision
+            let activeHoverId = vm.hoveredNodeId
+            if hasSyncedNodesOnce && rev == lastSyncedGraphRevision && activeHoverId == lastSyncedHoverId {
+                return
+            }
+            hasSyncedNodesOnce = true
+            lastSyncedGraphRevision = rev
+            lastSyncedHoverId = activeHoverId
+
             let nodes = vm.graph.nodes
-            let activeFocusId = vm.hoveredNodeId ?? vm.selectedNodeId
+            let activeFocusId = activeHoverId ?? vm.selectedNodeId
 
             // 1. Sync Node Annotations
             let existingAnnotations = mapView.annotations.compactMap { $0 as? OSINTNodeMapAnnotation }
@@ -627,7 +645,7 @@ struct GlobeMapRepresentable: NSViewRepresentable {
                       CLLocationCoordinate2DIsValid(c1),
                       CLLocationCoordinate2DIsValid(c2) else { continue }
 
-                let nsColor = NSColor(source.type.color).usingColorSpace(.sRGB) ?? .cyan
+                let rgb = source.type.rgbComponents
                 let style = EdgeOverlayStyle(
                     edgeId: edge.id,
                     sourceLat: c1.latitude,
@@ -636,9 +654,9 @@ struct GlobeMapRepresentable: NSViewRepresentable {
                     targetLon: c2.longitude,
                     isFocused: (activeFocusId == source.id || activeFocusId == target.id),
                     isDimmed: !(vm.matchesFilter(source) && vm.matchesFilter(target)),
-                    strokeRed: nsColor.redComponent,
-                    strokeGreen: nsColor.greenComponent,
-                    strokeBlue: nsColor.blueComponent
+                    strokeRed: rgb.red,
+                    strokeGreen: rgb.green,
+                    strokeBlue: rgb.blue
                 )
                 newEdgeSnapshot.append(style)
                 newStylesByTitle[edge.id.uuidString] = style
@@ -669,6 +687,16 @@ struct GlobeMapRepresentable: NSViewRepresentable {
         func syncLiveActionSignalsAndOverlays(on mapView: MKMapView) {
             let store = parent.liveActions
             let vm = parent.viewModel
+            let sigRev = store.signalsRevision
+            let graphRev = vm.structuralRevision
+            if hasSyncedSignalsOnce &&
+               sigRev == lastSyncedSignalsRevision &&
+               (!store.isProximityRadarEnabled || graphRev == lastSyncedRadarGraphRevision) {
+                return
+            }
+            hasSyncedSignalsOnce = true
+            lastSyncedSignalsRevision = sigRev
+            lastSyncedRadarGraphRevision = graphRev
 
             let existingSignals = mapView.annotations.compactMap { $0 as? LiveActionSignalAnnotation }
 
@@ -766,6 +794,12 @@ struct GlobeMapRepresentable: NSViewRepresentable {
             }
 
             // 3. Sync Proximity Radar Rings (outer + 50% inner ring)
+            syncProximityRadarOverlay(on: mapView)
+        }
+
+        private func syncProximityRadarOverlay(on mapView: MKMapView) {
+            let store = parent.liveActions
+            let vm = parent.viewModel
             let radarSig: String
             if store.isProximityRadarEnabled {
                 let anchor = store.proximityAnchor(in: vm)
@@ -808,6 +842,10 @@ struct GlobeMapRepresentable: NSViewRepresentable {
                 heading: cam.heading,
                 pitch: cam.pitch
             )
+
+            if store.isLiveTrackingEnabled && store.isProximityRadarEnabled && parent.viewModel.selectedNodeId == nil {
+                syncProximityRadarOverlay(on: mapView)
+            }
 
             // Re-rank cached global public cameras instantaneously when panning across cities/regions
             if store.isLiveTrackingEnabled && store.enabledLayers.contains(.camera) {
@@ -1024,6 +1062,7 @@ struct GlobeMapView: View {
             ZStack {
                 GlobeMapRepresentable(
                     viewModel: viewModel,
+                    viewport: viewModel.viewport,
                     liveActions: liveActions,
                     onMapCoordinateClick: { coordinate in
                         handleMapCoordinatePlacement(coordinate)
@@ -1673,8 +1712,16 @@ struct SharedTypeFilterLegend: View {
 /// Bottom-Right HUD: Graph-View / Globe-View switcher button right next to the Zoom buttons.
 struct BottomRightCanvasAndGlobeControls: View {
     @ObservedObject var viewModel: GraphViewModel
+    @ObservedObject private var viewport: GraphViewportState
     var isCompact: Bool = false
     var isStacked: Bool = false
+
+    init(viewModel: GraphViewModel, isCompact: Bool = false, isStacked: Bool = false) {
+        self.viewModel = viewModel
+        self.viewport = viewModel.viewport
+        self.isCompact = isCompact
+        self.isStacked = isStacked
+    }
 
     var body: some View {
         Group {
@@ -1749,7 +1796,7 @@ struct BottomRightCanvasAndGlobeControls: View {
 
             Text(
                 viewModel.viewMode == .graph
-                ? "\(Int(viewModel.zoomScale * 100))%"
+                ? "\(Int(viewport.zoomScale * 100))%"
                 : "\(viewModel.globeZoomPercentage)%"
             )
             .font(.caption.monospacedDigit())

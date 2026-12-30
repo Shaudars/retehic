@@ -11,13 +11,21 @@ final class HoverTooltipController {
     private var hideTask: Task<Void, Never>?
     private var activeName: String?
     private var activeScreenRect: NSRect?
+    fileprivate weak var activeAnchorView: HoverTrackingAnchor.TrackingNSView?
 
     private init() {}
 
-    func beginHover(name: String, screenRect: NSRect? = nil) {
+    fileprivate func beginHover(
+        name: String,
+        anchorView: HoverTrackingAnchor.TrackingNSView? = nil,
+        screenRect: NSRect? = nil
+    ) {
         hideTask?.cancel()
         hideTask = nil
 
+        if let anchorView {
+            activeAnchorView = anchorView
+        }
         if let screenRect, screenRect.width > 1, screenRect.height > 1 {
             activeScreenRect = screenRect.insetBy(dx: -4, dy: -4)
         }
@@ -28,7 +36,8 @@ final class HoverTooltipController {
         }
 
         activeName = name
-        if screenRect == nil {
+        if anchorView == nil && screenRect == nil {
+            activeAnchorView = nil
             activeScreenRect = nil
         }
         hoverTask?.cancel()
@@ -37,6 +46,9 @@ final class HoverTooltipController {
         hoverTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled, self.activeName == name else { return }
+            if let liveRect = self.activeAnchorView?.currentScreenRect, liveRect.width > 1, liveRect.height > 1 {
+                self.activeScreenRect = liveRect.insetBy(dx: -4, dy: -4)
+            }
             self.showPanel(with: name)
         }
     }
@@ -48,11 +60,13 @@ final class HoverTooltipController {
             try? await Task.sleep(nanoseconds: 60_000_000)
             guard !Task.isCancelled, self.activeName == name else { return }
 
-            if let rect = self.activeScreenRect, rect.contains(NSEvent.mouseLocation) {
+            let resolvedRect = self.activeAnchorView?.currentScreenRect.map { $0.insetBy(dx: -4, dy: -4) } ?? self.activeScreenRect
+            if let rect = resolvedRect, rect.contains(NSEvent.mouseLocation) {
                 return
             }
 
             self.activeName = nil
+            self.activeAnchorView = nil
             self.activeScreenRect = nil
             self.hoverTask?.cancel()
             self.hoverTask = nil
@@ -145,7 +159,7 @@ private struct TooltipPillView: View {
     }
 }
 
-private struct HoverTrackingAnchor: NSViewRepresentable {
+fileprivate struct HoverTrackingAnchor: NSViewRepresentable {
     let name: String
 
     func makeNSView(context: Context) -> TrackingNSView {
@@ -169,7 +183,7 @@ private struct HoverTrackingAnchor: NSViewRepresentable {
             }
             let area = NSTrackingArea(
                 rect: bounds,
-                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
                 owner: self,
                 userInfo: nil
             )
@@ -177,7 +191,7 @@ private struct HoverTrackingAnchor: NSViewRepresentable {
             trackingArea = area
         }
 
-        private var currentScreenRect: NSRect? {
+        var currentScreenRect: NSRect? {
             guard let window, bounds.width > 1, bounds.height > 1 else { return nil }
             let rectInWindow = convert(bounds, to: nil)
             return window.convertToScreen(rectInWindow)
@@ -185,12 +199,7 @@ private struct HoverTrackingAnchor: NSViewRepresentable {
 
         override func mouseEntered(with event: NSEvent) {
             super.mouseEntered(with: event)
-            HoverTooltipController.shared.beginHover(name: buttonName, screenRect: currentScreenRect)
-        }
-
-        override func mouseMoved(with event: NSEvent) {
-            super.mouseMoved(with: event)
-            HoverTooltipController.shared.beginHover(name: buttonName, screenRect: currentScreenRect)
+            HoverTooltipController.shared.beginHover(name: buttonName, anchorView: self)
         }
 
         override func mouseExited(with event: NSEvent) {

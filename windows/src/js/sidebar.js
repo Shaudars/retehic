@@ -1,7 +1,7 @@
 // Left directory: counters, search/filters/sort, grouped node list.
 
 import { store } from "./store.js";
-import { NODE_TYPES, T, typeInfo, hasExplicitCoordinates } from "./model.js";
+import { NODE_TYPES, typeInfo } from "./model.js";
 import { svg } from "./icons.js";
 import { esc, debounce } from "./util.js";
 import { showMenu } from "./ui.js";
@@ -73,30 +73,47 @@ export function initSidebar(root) {
   const list = root.querySelector("#sb-list");
   const footMeta = root.querySelector("#sb-foot-meta");
 
+  let rowById = new Map();
+  let activeRow = null;
+  let refreshRaf = 0;
+
+  const applySearch = debounce((val) => {
+    store.setFilter({ searchText: val });
+  }, 50);
+
   title.addEventListener("input", () => {
     store.graph.title = title.value;
     store.notify("title");
   });
-  search.addEventListener("input", () => store.setFilter({ searchText: search.value }));
+  search.addEventListener("input", () => {
+    clear.hidden = !search.value;
+    applySearch(search.value);
+  });
+  search.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") applySearch.flush();
+  });
   clear.addEventListener("click", () => {
+    applySearch.cancel();
     search.value = "";
+    clear.hidden = true;
     store.setFilter({ searchText: "" });
   });
   geo.addEventListener("click", () => store.setFilter({ onlyGeotagged: !store.onlyGeotagged }));
   sort.addEventListener("change", () => store.setFilter({ sortOrder: sort.value }));
   root.querySelector("#sb-open-search").addEventListener("click", () => openSearchEngine({}));
-
   typeSel.addEventListener("change", () => store.setFilter({ typeFilter: typeSel.value || null }));
+
+  const geoBadgeHtml = `<span class="geo-dot" title="Geotagged">${svg("globe", 11, "#40d9e0")}</span>`;
 
   function nodeRow(n) {
     const info = typeInfo(n.type);
-    const edgeCount = store.connectedEdges(n.id).length;
+    const edgeCount = store.degree(n.id);
     const bits = [];
     if (n.groupedNodes.length) bits.push(`${n.groupedNodes.length} nodes`);
     if (n.pictures.length) bits.push(`${n.pictures.length} pics`);
     if (n.locationName) bits.push(n.locationName);
     else if (n.subtitle) bits.push(n.subtitle);
-    const geoTag = hasExplicitCoordinates(n) ? `<span class="geo-dot" title="Geotagged">${svg("globe", 11, "#40d9e0")}</span>` : "";
+    const geoTag = store.hasExplicitCoords(n) ? geoBadgeHtml : "";
     return `<div class="row${store.selectedId === n.id ? " sel" : ""}" data-id="${n.id}" style="--c:${info.color}">
       <span class="row-ico">${svg(info.icon, 14, "#fff", 2)}</span>
       <span class="row-main"><span class="row-title">${esc(n.label)}</span><span class="row-sub">${esc(bits.join(" • "))}</span></span>
@@ -104,14 +121,55 @@ export function initSidebar(root) {
     </div>`;
   }
 
+  function indexRows() {
+    rowById.clear();
+    activeRow = null;
+    const rows = list.querySelectorAll(".row");
+    const selId = store.selectedId;
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const id = r.dataset.id;
+      rowById.set(id, r);
+      if (id === selId) activeRow = r;
+    }
+  }
+
+  function updateSelectionInPlace() {
+    if (activeRow) {
+      activeRow.classList.remove("sel");
+      activeRow = null;
+    }
+    const next = store.selectedId ? rowById.get(store.selectedId) || null : null;
+    if (next) {
+      next.classList.add("sel");
+      activeRow = next;
+      next.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   function renderList() {
     const all = store.graph.nodes;
-    const matched = all.filter((n) => store.matchesFilter(n));
+    const hasFilter = store.hasActiveFilter;
+    const matched = hasFilter ? all.filter((n) => store.matchesFilter(n)) : all;
     let out = "";
-    if (store.sortOrder === "category") {
-      for (const t of NODE_TYPES) {
-        const group = matched.filter((n) => n.type === t.key);
-        if (!group.length) continue;
+    if (!matched.length) {
+      out = `<div class="empty-list">${svg("search", 22)}<div>No nodes match the current filters.</div></div>`;
+    } else if (store.sortOrder === "category") {
+      // Single-pass bucket by node type instead of 9 repeated filter scans
+      const buckets = new Map();
+      for (let i = 0; i < matched.length; i++) {
+        const n = matched[i];
+        let b = buckets.get(n.type);
+        if (!b) {
+          b = [];
+          buckets.set(n.type, b);
+        }
+        b.push(n);
+      }
+      for (let i = 0; i < NODE_TYPES.length; i++) {
+        const t = NODE_TYPES[i];
+        const group = buckets.get(t.key);
+        if (!group || !group.length) continue;
         const closed = collapsed.has(t.key);
         out += `<div class="sec" data-sec="${esc(t.key)}" style="--c:${t.color}">
           <button class="sec-head">${svg(closed ? "chevron" : "down", 12)}<span class="sec-ico">${svg(t.icon, 13, t.color)}</span><span>${esc(t.key)} (${group.length})</span></button>
@@ -121,24 +179,31 @@ export function initSidebar(root) {
     } else {
       out = store.sortedNodes(matched).map(nodeRow).join("");
     }
-    if (!matched.length) {
-      out = `<div class="empty-list">${svg("search", 22)}<div>No nodes match the current filters.</div></div>`;
-    }
     list.innerHTML = out;
+    indexRows();
   }
 
   function renderStatic() {
-    if (document.activeElement !== title) title.value = store.graph.title;
-    counts.innerHTML = `<span>${store.graph.nodes.length} nodes</span><span>•</span><span>${store.graph.edges.length} links</span><span>•</span><span class="cy">${store.geotaggedCount} geotagged</span>`;
+    if (document.activeElement !== title && title.value !== store.graph.title) {
+      title.value = store.graph.title;
+    }
+    if (document.activeElement !== search && search.value !== store.searchText) {
+      search.value = store.searchText;
+    }
+    const nLen = store.graph.nodes.length;
+    const eLen = store.graph.edges.length;
+    counts.innerHTML = `<span>${nLen} nodes</span><span>•</span><span>${eLen} links</span><span>•</span><span class="cy">${store.geotaggedCount} geotagged</span>`;
     clear.hidden = !store.searchText;
     geo.classList.toggle("on", store.onlyGeotagged);
-    sort.value = store.sortOrder;
-    typeSel.value = store.typeFilter || "";
+    if (sort.value !== store.sortOrder) sort.value = store.sortOrder;
+    const nextType = store.typeFilter || "";
+    if (typeSel.value !== nextType) typeSel.value = nextType;
     const filtering = store.searchText || store.typeFilter || store.onlyGeotagged;
     footMeta.innerHTML = filtering
       ? `<button class="link-btn" id="sb-reset">Reset Filters</button>`
-      : `<span>${store.graph.nodes.length} nodes • ${store.graph.edges.length} links</span>`;
+      : `<span>${nLen} nodes • ${eLen} links</span>`;
     footMeta.querySelector("#sb-reset")?.addEventListener("click", () => {
+      applySearch.cancel();
       search.value = "";
       store.setFilter({ searchText: "", typeFilter: null, onlyGeotagged: false });
     });
@@ -165,22 +230,45 @@ export function initSidebar(root) {
     if (!row) return;
     e.preventDefault();
     store.select(row.dataset.id);
-    showMenu(e.clientX, e.clientY, sidebarMenu(store.node(row.dataset.id)));
+    const target = store.node(row.dataset.id);
+    if (target) showMenu(e.clientX, e.clientY, sidebarMenu(target));
   });
 
-  const refresh = debounce(() => {
-    renderStatic();
-    renderList();
-  }, 16);
+  function scheduleRefresh() {
+    if (refreshRaf) return;
+    refreshRaf = requestAnimationFrame(() => {
+      refreshRaf = 0;
+      renderStatic();
+      renderList();
+    });
+  }
 
   store.on((reason) => {
-    if (reason === "physics" || reason === "zoom" || reason === "globe-focus" || reason === "globe-zoom-in" || reason === "globe-zoom-out") return;
-    if (reason === "select") {
-      renderList();
-      list.querySelector(".row.sel")?.scrollIntoView({ block: "nearest" });
-      return;
+    switch (reason) {
+      case "select":
+        if (refreshRaf) {
+          cancelAnimationFrame(refreshRaf);
+          refreshRaf = 0;
+          renderStatic();
+          renderList();
+        } else {
+          updateSelectionInPlace();
+        }
+        return;
+      case "title":
+        if (document.activeElement !== title && title.value !== store.graph.title) {
+          title.value = store.graph.title;
+        }
+        return;
+      case "structure":
+      case "props":
+      case "filters":
+        scheduleRefresh();
+        return;
+      default:
+        // Ignore physics, zoom, anim, view, mode, provider, globe-focus, hover
+        return;
     }
-    refresh();
   });
   renderStatic();
   renderList();

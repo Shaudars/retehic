@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AppKit
+import ImageIO
 
 enum CanvasViewMode: String, CaseIterable, Identifiable {
     case graph = "Graph"
@@ -43,7 +44,7 @@ enum GlobeMapProvider: String, CaseIterable, Identifiable {
     }
 }
 
-enum NodeType: String, CaseIterable, Codable, Identifiable {
+enum NodeType: String, CaseIterable, Codable, Identifiable, Sendable {
     case base = "Base Target"
     case group = "Group"
     case folder = "Folder"
@@ -64,9 +65,9 @@ enum NodeType: String, CaseIterable, Codable, Identifiable {
         self == .group || self == .folder
     }
 
-    static var pointTypes: [NodeType] {
-        [.account, .person, .place, .name, .event, .custom]
-    }
+    static let pointTypes: [NodeType] = [
+        .account, .person, .place, .name, .event, .custom
+    ]
 
     var systemIcon: String {
         switch self {
@@ -82,18 +83,23 @@ enum NodeType: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    var color: Color {
+    var rgbComponents: (red: CGFloat, green: CGFloat, blue: CGFloat) {
         switch self {
-        case .base: return Color(red: 0.96, green: 0.36, blue: 0.36)      // Crimson Red
-        case .group: return Color(red: 0.25, green: 0.85, blue: 0.88)     // Cyan / Teal
-        case .folder: return Color(red: 0.98, green: 0.78, blue: 0.22)    // Folder Gold / Amber
-        case .account: return Color(red: 0.35, green: 0.65, blue: 0.98)   // Cyber Blue
-        case .person: return Color(red: 0.68, green: 0.48, blue: 0.98)    // Violet
-        case .place: return Color(red: 0.28, green: 0.82, blue: 0.58)     // Emerald
-        case .name: return Color(red: 0.96, green: 0.62, blue: 0.25)      // Orange
-        case .event: return Color(red: 0.95, green: 0.48, blue: 0.72)     // Pink
-        case .custom: return Color(red: 0.58, green: 0.66, blue: 0.76)    // Slate
+        case .base: return (0.96, 0.36, 0.36)      // Crimson Red
+        case .group: return (0.25, 0.85, 0.88)     // Cyan / Teal
+        case .folder: return (0.98, 0.78, 0.22)    // Folder Gold / Amber
+        case .account: return (0.35, 0.65, 0.98)   // Cyber Blue
+        case .person: return (0.68, 0.48, 0.98)    // Violet
+        case .place: return (0.28, 0.82, 0.58)     // Emerald
+        case .name: return (0.96, 0.62, 0.25)      // Orange
+        case .event: return (0.95, 0.48, 0.72)     // Pink
+        case .custom: return (0.58, 0.66, 0.76)    // Slate
         }
+    }
+
+    var color: Color {
+        let rgb = rgbComponents
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
     var radius: CGFloat {
@@ -105,19 +111,94 @@ enum NodeType: String, CaseIterable, Codable, Identifiable {
     }
 }
 
-struct MetadataEntry: Identifiable, Codable, Equatable {
+struct MetadataEntry: Identifiable, Codable, Equatable, Sendable {
     var id: UUID = UUID()
     var key: String
     var value: String
 }
 
-struct NodePicture: Identifiable, Codable, Equatable {
+enum NodeImageCache {
+    private static let fullCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    private static let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 512
+        return cache
+    }()
+
+    static func fullImage(for id: UUID, data: Data) -> NSImage? {
+        let key = "\(id.uuidString)-\(data.count)" as NSString
+        if let cached = fullCache.object(forKey: key) {
+            return cached
+        }
+        guard let decoded = decodeBitmapImage(from: data, maxPixelSize: nil) ?? NSImage(data: data) else {
+            return nil
+        }
+        fullCache.setObject(decoded, forKey: key)
+        return decoded
+    }
+
+    static func thumbnail(for id: UUID, data: Data, maxPixelSize: Int) -> NSImage? {
+        let clampedMax = max(32, maxPixelSize)
+        let key = "\(id.uuidString)-\(data.count)-\(clampedMax)" as NSString
+        if let cached = thumbnailCache.object(forKey: key) {
+            return cached
+        }
+        guard let thumb = decodeBitmapImage(from: data, maxPixelSize: clampedMax) ?? fullImage(for: id, data: data) else {
+            return nil
+        }
+        thumbnailCache.setObject(thumb, forKey: key)
+        return thumb
+    }
+
+    static func decodeCGImage(from data: Data, maxPixelSize: Int?) -> CGImage? {
+        let srcOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, srcOptions as CFDictionary) else {
+            return nil
+        }
+        if let maxPixelSize {
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+        } else {
+            let decodeOptions: [CFString: Any] = [
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            return CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary)
+        }
+    }
+
+    static func decodeBitmapImage(from data: Data, maxPixelSize: Int?) -> NSImage? {
+        guard let cgImg = decodeCGImage(from: data, maxPixelSize: maxPixelSize) else {
+            return nil
+        }
+        return NSImage(cgImage: cgImg, size: NSSize(width: CGFloat(cgImg.width), height: CGFloat(cgImg.height)))
+    }
+}
+
+struct NodePicture: Identifiable, Codable, Equatable, Sendable {
     var id: UUID = UUID()
     var title: String
     var imageData: Data
 
+    static func == (lhs: NodePicture, rhs: NodePicture) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.imageData.count == rhs.imageData.count
+    }
+
     var nsImage: NSImage? {
-        NSImage(data: imageData)
+        NodeImageCache.fullImage(for: id, data: imageData)
+    }
+
+    func thumbnail(maxPixelSize: Int) -> NSImage? {
+        NodeImageCache.thumbnail(for: id, data: imageData, maxPixelSize: maxPixelSize)
     }
 }
 
@@ -226,7 +307,8 @@ struct OSINTNode: Identifiable, Codable, Equatable {
     }
 
     static func parseCoordinatePair(from raw: String) -> (lat: Double, lon: Double)? {
-        let parts = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard raw.contains(",") else { return nil }
+        let parts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard parts.count >= 2 else { return nil }
 
         func parseComponent(_ str: String) -> Double? {

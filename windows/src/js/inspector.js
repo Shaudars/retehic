@@ -1,9 +1,9 @@
 // Right inspector: profile editor for the selected node.
 
 import { store } from "./store.js";
-import { NODE_TYPES, T, POINT_TYPES, typeInfo, hasExplicitCoordinates, isGroupContainer, makeMeta } from "./model.js";
+import { NODE_TYPES, T, POINT_TYPES, typeInfo, isGroupContainer, makeMeta } from "./model.js";
 import { svg } from "./icons.js";
-import { esc, fmtCoordNS } from "./util.js";
+import { esc, fmtCoordNS, debounce } from "./util.js";
 import { dropdown, modal, showMenu } from "./ui.js";
 import { pickAndAddPictures, addPictureFiles, openExternal } from "./io.js";
 import { pictureSrc, startConnect } from "./graphview.js";
@@ -11,11 +11,44 @@ import { openSearchEngine } from "./search.js";
 
 export function initInspector(root) {
   let lastScroll = 0;
+  let renderedNodeId = null;
+
+  const notifyPropsDebounced = debounce(() => {
+    store.notify("props");
+  }, 45);
+
+  function syncPlaceButton() {
+    const placeBtn = root.querySelector('[data-a="place"]');
+    if (!placeBtn) return;
+    placeBtn.classList.toggle("primary", store.placingLocation);
+    const span = placeBtn.querySelector("span");
+    if (span) span.textContent = store.placingLocation ? "Click the map…" : "Place on Map";
+  }
+
+  function syncLocationStatus(node) {
+    const stateEl = root.querySelector(".loc-state");
+    if (!stateEl) return;
+    const exact = store.hasExplicitCoords(node);
+    const loc = store.resolvedLocation(node);
+    stateEl.className = `loc-state ${exact ? "ok" : "est"}`;
+    stateEl.innerHTML = exact
+      ? `${svg("check", 12, "#30d158")}<span>Geotagged — ${esc(fmtCoordNS(loc.latitude, loc.longitude))}</span>`
+      : `<span>Not geotagged — shown as a cluster estimate on the globe.</span>`;
+    const clearBtn = root.querySelector('[data-a="clearloc"]');
+    if (clearBtn) clearBtn.disabled = node.latitude == null && node.longitude == null && !node.locationName;
+  }
 
   function render() {
+    notifyPropsDebounced.flush();
     const scroller = root.querySelector(".insp-scroll");
-    if (scroller) lastScroll = scroller.scrollTop;
     const node = store.selectedNode;
+    if (scroller && node?.id === renderedNodeId) {
+      lastScroll = scroller.scrollTop;
+    } else {
+      lastScroll = 0;
+    }
+    renderedNodeId = node?.id ?? null;
+
     if (!node) {
       root.innerHTML = `<div class="insp-empty">${svg("focus", 34)}<h3>No Node Selected</h3><p>Select a Base, Group, Folder, or Point node on the canvas to inspect its profile pictures, combined nodes, metadata, and connections.</p></div>`;
       return;
@@ -59,7 +92,7 @@ export function initInspector(root) {
     const grid = node.pictures.length
       ? `<div class="pic-grid">${node.pictures
           .map(
-            (p, i) => `<button class="pic" data-pic="${p.id}" title="${esc(p.title)}"><img src="${pictureSrc(p)}" alt="${esc(p.title)}" loading="lazy" />${i === 0 && !isFolder ? `<span class="pic-badge">Avatar</span>` : ""}<span class="pic-cap">${esc(p.title)}</span></button>`,
+            (p, i) => `<button class="pic" data-pic="${p.id}" title="${esc(p.title)}"><img src="${pictureSrc(p)}" alt="${esc(p.title)}" loading="lazy" decoding="async" />${i === 0 && !isFolder ? `<span class="pic-badge">Avatar</span>` : ""}<span class="pic-cap">${esc(p.title)}</span></button>`,
           )
           .join("")}</div>`
       : `<div class="drop muted">${isFolder ? "Drop evidence screenshots here, or use Add Picture." : "No profile pictures yet. Drop images here or use Add Picture."}</div>`;
@@ -91,7 +124,7 @@ export function initInspector(root) {
     return `<section class="sec-block" data-sec="grouping"><div class="sec-title">${svg("layers", 14)}<span>Node Grouping</span><span class="grow"></span><button class="btn small" data-a="combine">${svg("group", 13)}<span>Combine into Group</span></button></div></section>`;
   }
 
-  function attachSection(node) {
+  function attachSection() {
     return `<section class="sec-block" data-sec="attach">
       <div class="sec-title">${svg("plus", 14)}<span>Attach Node / Folder</span><span class="grow"></span><button class="btn small" data-a="link-existing">${svg("link", 13)}<span>Link Existing</span></button></div>
       <div class="attach-grid">
@@ -111,7 +144,7 @@ export function initInspector(root) {
   }
 
   function locationSection(node, loc) {
-    const exact = hasExplicitCoordinates(node);
+    const exact = store.hasExplicitCoords(node);
     return `<section class="sec-block" data-sec="location">
       <div class="sec-title">${svg("globe", 14, "#40d9e0")}<span>Globe &amp; Map Location</span><span class="grow"></span><button class="btn small" data-a="viewglobe">${svg("globe", 13)}<span>View on Globe</span></button></div>
       <div class="coords">
@@ -199,33 +232,55 @@ export function initInspector(root) {
     });
 
     const scroll = root.querySelector(".insp-scroll");
+    const nameEl = root.querySelector(".insp-name");
+    const typeEl = root.querySelector(".insp-type");
 
-    // text fields
+    // text fields: mutate model + invalidate store caches synchronously, coalesce DOM/canvas notifications
     scroll.addEventListener("input", (e) => {
       const t = e.target;
       const n = store.node(id);
       if (!n) return;
       if (t.dataset.f === "label") {
         n.label = t.value;
-        root.querySelector(".insp-name").textContent = t.value;
-        store.notify("props");
+        if (nameEl) nameEl.textContent = t.value;
+        store.invalidateProps();
+        syncLocationStatus(n);
+        notifyPropsDebounced();
       } else if (t.dataset.f === "subtitle") {
         n.subtitle = t.value;
-        store.notify("props");
+        if (typeEl) typeEl.textContent = `${n.type}${n.subtitle ? ` • ${n.subtitle}` : ""}`;
+        store.invalidateProps();
+        syncLocationStatus(n);
+        notifyPropsDebounced();
       } else if (t.dataset.f === "notes") {
         n.notes = t.value;
-        store.notify("props");
+        store.invalidateProps();
+        notifyPropsDebounced();
       } else if (t.dataset.f === "locname") {
         n.locationName = t.value;
-        store.notify("props");
+        store.invalidateProps();
+        syncLocationStatus(n);
+        notifyPropsDebounced();
       } else if (t.dataset.mf) {
         const row = t.closest(".meta-row");
         const m = n.metadata.find((x) => x.id === row.dataset.mid);
         if (m) m[t.dataset.mf] = t.value;
-        store.notify("props");
+        store.invalidateProps();
+        syncLocationStatus(n);
+        notifyPropsDebounced();
       } else if (t.dataset.ef) {
-        store.updateEdgeLabel(t.closest(".conn-row").dataset.eid, t.value);
+        const eid = t.closest(".conn-row").dataset.eid;
+        const edge = store.graph.edges.find((x) => x.id === eid);
+        if (edge) {
+          edge.label = t.value;
+          store.invalidateProps();
+          notifyPropsDebounced();
+        }
       }
+    });
+
+    scroll.addEventListener("focusout", () => {
+      notifyPropsDebounced.flush();
     });
 
     scroll.addEventListener("change", (e) => {
@@ -279,7 +334,7 @@ export function initInspector(root) {
           if (store.viewMode !== "globe") store.setViewMode("globe");
           store.placingLocation = !store.placingLocation;
           store.notify("view");
-          render();
+          syncPlaceButton();
           break;
         case "clearloc":
           store.clearNodeLocation(id);
@@ -313,14 +368,15 @@ export function initInspector(root) {
           break;
         case "link-existing": {
           const others = store.graph.nodes.filter((o) => o.id !== id);
+          const nbs = store.neighborSet(id);
           dropdown(
             b,
             others.length
               ? others.map((o) => ({
                   label: o.label,
                   icon: typeInfo(o.type).icon,
-                  checked: store.areNeighbours(id, o.id),
-                  hint: store.areNeighbours(id, o.id) ? "linked" : "",
+                  checked: nbs.has(o.id),
+                  hint: nbs.has(o.id) ? "linked" : "",
                   run: () => store.toggleConnection(id, o.id, "linked"),
                 }))
               : [{ label: "No other nodes", disabled: true }],
@@ -373,7 +429,7 @@ export function initInspector(root) {
     const body = document.createElement("div");
     body.className = "preview";
     const isFolder = n.type === T.folder;
-    body.innerHTML = `<img src="${pictureSrc(pic)}" alt="" />
+    body.innerHTML = `<img src="${pictureSrc(pic)}" alt="" decoding="async" />
       <label class="field"><span>Caption</span><input id="pv-title" value="${esc(pic.title)}" spellcheck="false" /></label>
       <div class="btn-row">
         ${isFolder ? "" : `<button class="btn small" data-p="primary">${svg("user", 13)}<span>Use as Node Profile Avatar</span></button>`}
@@ -391,9 +447,23 @@ export function initInspector(root) {
         const folders = store.availableFolders.filter((f) => f.id !== nodeId);
         const r = b.getBoundingClientRect();
         showMenu(r.left, r.bottom + 4, [
-          { label: "New Picture Folder", icon: "folder", run: () => { store.sendPictureToFolder(pic, nodeId, null, move); m.close(); } },
+          {
+            label: "New Picture Folder",
+            icon: "folder",
+            run: () => {
+              store.sendPictureToFolder(pic, nodeId, null, move);
+              m.close();
+            },
+          },
           ...(folders.length ? [{ divider: true }] : []),
-          ...folders.map((f) => ({ label: f.label, icon: "folder", run: () => { store.sendPictureToFolder(pic, nodeId, f.id, move); m.close(); } })),
+          ...folders.map((f) => ({
+            label: f.label,
+            icon: "folder",
+            run: () => {
+              store.sendPictureToFolder(pic, nodeId, f.id, move);
+              m.close();
+            },
+          })),
         ]);
       };
       switch (b.dataset.p) {
@@ -419,15 +489,19 @@ export function initInspector(root) {
     switch (reason) {
       case "select":
       case "structure":
-      case "mode":
-      case "provider":
         render();
         break;
-      case "props":
+      case "mode":
       case "view":
-        if (!root.contains(document.activeElement) || !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render();
+        syncPlaceButton();
+        break;
+      case "props":
+        if (!root.contains(document.activeElement) || !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) {
+          render();
+        }
         break;
       default:
+        // Ignore zoom, anim, physics, provider, filters, title, globe-focus
         break;
     }
   });

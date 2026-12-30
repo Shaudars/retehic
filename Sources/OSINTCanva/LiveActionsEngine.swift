@@ -4,7 +4,7 @@ import CoreLocation
 
 // MARK: - Live Actions Tracking Signal & Public Camera Models
 
-enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable {
+enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable, Sendable {
     case camera = "Cameras"
     case aircraft = "Flights"
     case satellite = "Satellites"
@@ -43,7 +43,7 @@ enum LiveActionSignalKind: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
-struct PublicCameraHub: Identifiable {
+struct PublicCameraHub: Identifiable, Sendable {
     let id: String
     let name: String
     let subtitle: String
@@ -60,7 +60,7 @@ struct PublicCameraHub: Identifiable {
     ]
 }
 
-enum FeedHealth: Equatable {
+enum FeedHealth: Equatable, Sendable {
     case idle
     case loading
     case live(Int)
@@ -72,7 +72,7 @@ enum FeedHealth: Equatable {
     }
 }
 
-struct LiveActionCoordinate: Equatable {
+struct LiveActionCoordinate: Equatable, Sendable {
     let latitude: Double
     let longitude: Double
 
@@ -81,7 +81,7 @@ struct LiveActionCoordinate: Equatable {
     }
 }
 
-struct LiveActionSignal: Identifiable, Equatable {
+struct LiveActionSignal: Identifiable, Equatable, Sendable {
     let id: String
     let kind: LiveActionSignalKind
     let title: String
@@ -152,13 +152,48 @@ struct LiveActionSignal: Identifiable, Equatable {
 // MARK: - Live Actions Tracking Feed Engine & Store
 
 @MainActor
+final class LiveCameraTelemetry: ObservableObject {
+    struct Snapshot: Equatable {
+        var lat: Double = 56.9496
+        var lon: Double = 20.0
+        var altitudeMeters: Double = 6_200_000
+        var heading: Double = 0
+        var pitch: Double = 0
+    }
+
+    @Published var current = Snapshot()
+
+    func update(lat: Double, lon: Double, altitudeMeters: Double, heading: Double, pitch: Double) {
+        let clampedAlt = max(100, altitudeMeters)
+        if abs(current.lat - lat) < 0.00005 &&
+           abs(current.lon - lon) < 0.00005 &&
+           abs(current.altitudeMeters - clampedAlt) < 0.5 &&
+           abs(current.heading - heading) < 0.2 &&
+           abs(current.pitch - pitch) < 0.2 {
+            return
+        }
+        current = Snapshot(
+            lat: lat,
+            lon: lon,
+            altitudeMeters: clampedAlt,
+            heading: heading,
+            pitch: pitch
+        )
+    }
+}
+
+@MainActor
 final class LiveActionsStore: ObservableObject {
     static let shared = LiveActionsStore()
     static let hudAccentColor: Color = Color.cyan
 
+    let telemetry = LiveCameraTelemetry()
+    private(set) var signalsRevision: UInt64 = 0
+
     // Core Mode & Visuals
     @Published var isLiveTrackingEnabled: Bool = false {
         didSet {
+            signalsRevision &+= 1
             if isLiveTrackingEnabled {
                 startLiveFeedLoop()
             } else {
@@ -170,13 +205,25 @@ final class LiveActionsStore: ObservableObject {
         }
     }
     @Published var showTacticalHud: Bool = true
-    @Published var showTargetReticles: Bool = true
+    @Published var showTargetReticles: Bool = true {
+        didSet { signalsRevision &+= 1 }
+    }
     @Published var isObliqueTilt: Bool = false
     @Published var isCameraViewerExpanded: Bool = false
 
     // Live Signal Layers
-    @Published var enabledLayers: Set<LiveActionSignalKind> = [.camera, .aircraft, .satellite, .earthquake, .naturalEvent]
-    @Published var signals: [LiveActionSignal] = []
+    @Published var enabledLayers: Set<LiveActionSignalKind> = [.camera, .aircraft, .satellite, .earthquake, .naturalEvent] {
+        didSet {
+            rebuildDerivedSignalCaches()
+            signalsRevision &+= 1
+        }
+    }
+    @Published var signals: [LiveActionSignal] = [] {
+        didSet {
+            rebuildDerivedSignalCaches()
+            signalsRevision &+= 1
+        }
+    }
     @Published var layerHealth: [LiveActionSignalKind: FeedHealth] = [:]
     @Published var lastRefreshDate: Date? = nil
     @Published var isRefreshing: Bool = false
@@ -185,28 +232,63 @@ final class LiveActionsStore: ObservableObject {
     // Selection, Tracking & Proximity Radar
     @Published var selectedSignalId: String? = nil {
         didSet {
+            signalsRevision &+= 1
             if selectedSignal?.kind != .camera {
                 isCameraViewerExpanded = false
             }
         }
     }
-    @Published var trackedSignalId: String? = nil
-    @Published var isProximityRadarEnabled: Bool = false
-    @Published var proximityRadiusKm: Double = 250
+    @Published var trackedSignalId: String? = nil {
+        didSet { signalsRevision &+= 1 }
+    }
+    @Published var isProximityRadarEnabled: Bool = false {
+        didSet { signalsRevision &+= 1 }
+    }
+    @Published var proximityRadiusKm: Double = 250 {
+        didSet { signalsRevision &+= 1 }
+    }
 
-    // Live Camera Telemetry (fed from MKMapViewDelegate)
-    @Published var cameraLat: Double = 56.9496
-    @Published var cameraLon: Double = 20.0
-    @Published var cameraAltitudeMeters: Double = 6_200_000
-    @Published var cameraHeading: Double = 0
-    @Published var cameraPitch: Double = 0
+    // Live Camera Telemetry (forwarded to `telemetry` so panning never invalidates GlobeMapView or annotation sync)
+    var cameraLat: Double {
+        get { telemetry.current.lat }
+        set { telemetry.current.lat = newValue }
+    }
+    var cameraLon: Double {
+        get { telemetry.current.lon }
+        set { telemetry.current.lon = newValue }
+    }
+    var cameraAltitudeMeters: Double {
+        get { telemetry.current.altitudeMeters }
+        set { telemetry.current.altitudeMeters = newValue }
+    }
+    var cameraHeading: Double {
+        get { telemetry.current.heading }
+        set { telemetry.current.heading = newValue }
+    }
+    var cameraPitch: Double {
+        get { telemetry.current.pitch }
+        set { telemetry.current.pitch = newValue }
+    }
 
-    // Internal state
+    // Internal state & derived O(1) caches
     private var refreshTask: Task<Void, Never>? = nil
     private var historyTrails: [String: [LiveActionCoordinate]] = [:]
     private var cachedCameraCatalog: [LiveActionSignal] = []
+    private var cachedRegionalRepresentativeCameras: [LiveActionSignal] = []
     private var cameraCatalogFetchedAt: Date? = nil
+    private var cachedVisibleSignals: [LiveActionSignal] = []
+    private var cachedCountsByKind: [LiveActionSignalKind: Int] = [:]
+    private var cachedSignalsById: [String: LiveActionSignal] = [:]
     let session: URLSession
+
+    private static let sharedISO8601Formatter = ISO8601DateFormatter()
+    private static let snapshotDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
+        fmt.dateFormat = "yyyy-MM-dd HH:mm'Z'"
+        return fmt
+    }()
 
     static let radiusPresetsKm: [Double] = [25, 50, 100, 250, 500, 1000]
 
@@ -220,22 +302,42 @@ final class LiveActionsStore: ObservableObject {
         self.session = URLSession(configuration: config)
     }
 
+    private func rebuildDerivedSignalCaches() {
+        var visible: [LiveActionSignal] = []
+        visible.reserveCapacity(signals.count)
+        var counts: [LiveActionSignalKind: Int] = [:]
+        var byId = Dictionary<String, LiveActionSignal>(minimumCapacity: signals.count)
+
+        let active = enabledLayers
+        for sig in signals {
+            byId[sig.id] = sig
+            counts[sig.kind, default: 0] += 1
+            if active.contains(sig.kind) {
+                visible.append(sig)
+            }
+        }
+
+        cachedVisibleSignals = visible
+        cachedCountsByKind = counts
+        cachedSignalsById = byId
+    }
+
     var selectedSignal: LiveActionSignal? {
         guard let id = selectedSignalId else { return nil }
-        return signals.first(where: { $0.id == id })
+        return cachedSignalsById[id]
     }
 
     var trackedSignal: LiveActionSignal? {
         guard let id = trackedSignalId else { return nil }
-        return signals.first(where: { $0.id == id })
+        return cachedSignalsById[id]
     }
 
     var visibleSignals: [LiveActionSignal] {
-        signals.filter { enabledLayers.contains($0.kind) }
+        cachedVisibleSignals
     }
 
     func count(for kind: LiveActionSignalKind) -> Int {
-        signals.reduce(0) { $0 + ($1.kind == kind ? 1 : 0) }
+        cachedCountsByKind[kind] ?? 0
     }
 
     func toggleLayer(_ kind: LiveActionSignalKind) {
@@ -340,11 +442,7 @@ final class LiveActionsStore: ObservableObject {
 
     func updateCameraTelemetry(lat: Double, lon: Double, altitude: Double, heading: Double, pitch: Double) {
         guard CLLocationCoordinate2DIsValid(CLLocationCoordinate2D(latitude: lat, longitude: lon)) else { return }
-        cameraLat = lat
-        cameraLon = lon
-        cameraAltitudeMeters = max(100, altitude)
-        cameraHeading = heading
-        cameraPitch = pitch
+        telemetry.update(lat: lat, lon: lon, altitudeMeters: altitude, heading: heading, pitch: pitch)
     }
 
     /// Re-ranks visible public cameras instantaneously from the in-memory catalog whenever the user pans across regions.
@@ -417,8 +515,7 @@ final class LiveActionsStore: ObservableObject {
             meta.append(MetadataEntry(key: "Reference URL", value: url))
         }
 
-        let df = ISO8601DateFormatter()
-        let notes = "Captured via Live Actions Tracking (\(signal.sourceName)) at \(df.string(from: Date())). \(signal.subtitle)."
+        let notes = "Captured via Live Actions Tracking (\(signal.sourceName)) at \(Self.sharedISO8601Formatter.string(from: Date())). \(signal.subtitle)."
 
         let created = viewModel.addNode(
             type: signal.kind.suggestedNodeType,
@@ -428,7 +525,7 @@ final class LiveActionsStore: ObservableObject {
             relationship: signal.kind == .camera ? "monitored camera" : "detected signal"
         )
 
-        if let idx = viewModel.graph.nodes.firstIndex(where: { $0.id == created.id }) {
+        if let idx = viewModel.nodeIndex(for: created.id) {
             viewModel.graph.nodes[idx].notes = notes
             viewModel.graph.nodes[idx].metadata = meta
             viewModel.graph.nodes[idx].latitude = signal.latitude
@@ -436,10 +533,7 @@ final class LiveActionsStore: ObservableObject {
             viewModel.graph.nodes[idx].locationName = signal.regionTag ?? signal.subtitle
 
             if let imgData = capturedImageData {
-                let timeFmt = DateFormatter()
-                timeFmt.timeZone = TimeZone(secondsFromGMT: 0)
-                timeFmt.dateFormat = "yyyy-MM-dd HH:mm'Z'"
-                let picTitle = "\(signal.title) (\(timeFmt.string(from: Date())))"
+                let picTitle = "\(signal.title) (\(Self.snapshotDateFormatter.string(from: Date())))"
                 viewModel.graph.nodes[idx].pictures.insert(
                     NodePicture(title: picTitle, imageData: imgData),
                     at: 0
@@ -563,15 +657,17 @@ final class LiveActionsStore: ObservableObject {
             && (cameraCatalogFetchedAt.map { now.timeIntervalSince($0) < 600 } ?? false)
 
         if !cacheIsFresh {
-            async let fi = fetchDigitrafficFinlandCameras()
-            async let tfl = fetchTfLLondonCameras()
-            async let ca = fetchCaltransBayAreaCameras()
-            async let au = fetchAustinCameras()
-            async let sg = fetchSingaporeCameras()
+            let httpSession = self.session
+            async let fi = Self.fetchDigitrafficFinlandCameras(session: httpSession)
+            async let tfl = Self.fetchTfLLondonCameras(session: httpSession)
+            async let ca = Self.fetchCaltransBayAreaCameras(session: httpSession)
+            async let au = Self.fetchAustinCameras(session: httpSession)
+            async let sg = Self.fetchSingaporeCameras(session: httpSession)
 
             let combined = await fi + tfl + ca + au + sg
             if !combined.isEmpty {
                 cachedCameraCatalog = combined
+                cachedRegionalRepresentativeCameras = Self.buildRegionalRepresentatives(from: combined)
                 cameraCatalogFetchedAt = now
                 totalCachedCameraCount = combined.count
             }
@@ -585,11 +681,28 @@ final class LiveActionsStore: ObservableObject {
         return (.camera, selected, nil)
     }
 
-    /// Selects a balanced set of ~75 public cameras: closest 45 to the user's current map center
-    /// PLUS at least 6 representative cameras from each global region so all hubs stay discoverable on the 3D globe.
+    nonisolated private static func buildRegionalRepresentatives(from catalog: [LiveActionSignal]) -> [LiveActionSignal] {
+        var reps: [LiveActionSignal] = []
+        let byRegion = Dictionary(grouping: catalog, by: { $0.regionTag ?? $0.sourceName })
+        for (_, regionCams) in byRegion.sorted(by: { $0.key < $1.key }) {
+            var addedForRegion = 0
+            let step = max(1, regionCams.count / 6)
+            var idx = 0
+            while idx < regionCams.count && addedForRegion < 6 {
+                reps.append(regionCams[idx])
+                addedForRegion += 1
+                idx += step
+            }
+        }
+        return reps
+    }
+
+    /// Selects a balanced set of ~75 public cameras in O(N) time: closest 45 to the user's current map center
+    /// PLUS up to 6 pre-indexed representative cameras from each global region.
     private func selectViewportCameras(from catalog: [LiveActionSignal], centerLat: Double, centerLon: Double) -> [LiveActionSignal] {
         var chosen: [LiveActionSignal] = []
-        var chosenIds = Set<String>()
+        chosen.reserveCapacity(76)
+        var chosenIds = Set<String>(minimumCapacity: 76)
 
         // Preserve currently selected camera if active
         if let selId = selectedSignalId,
@@ -598,30 +711,47 @@ final class LiveActionsStore: ObservableObject {
             chosenIds.insert(selCam.id)
         }
 
-        // 1. Closest 45 cameras around current camera center (gives dense local coverage when zoomed into a city/region)
-        let byDistance = catalog.sorted { lhs, rhs in
-            Self.haversineKm(lat1: centerLat, lon1: centerLon, lat2: lhs.latitude, lon2: lhs.longitude)
-            < Self.haversineKm(lat1: centerLat, lon1: centerLon, lat2: rhs.latitude, lon2: rhs.longitude)
-        }
-        for cam in byDistance where chosen.count < 45 {
-            if chosenIds.insert(cam.id).inserted {
-                chosen.append(cam)
+        // 1. Single O(N) pass to select closest 45 cameras around current camera center (avoids O(N log N) redundant trig)
+        let neededLocal = max(0, 45 - chosen.count)
+        if neededLocal > 0 {
+            var topNearest: [(dist: Double, cam: LiveActionSignal)] = []
+            topNearest.reserveCapacity(neededLocal + 1)
+
+            for cam in catalog where !chosenIds.contains(cam.id) {
+                let d = Self.haversineKm(lat1: centerLat, lon1: centerLon, lat2: cam.latitude, lon2: cam.longitude)
+                if topNearest.count < neededLocal || d < topNearest[topNearest.count - 1].dist {
+                    // Binary insert into small <=45 buffer
+                    var lo = 0
+                    var hi = topNearest.count
+                    while lo < hi {
+                        let mid = (lo + hi) >> 1
+                        if d < topNearest[mid].dist {
+                            hi = mid
+                        } else {
+                            lo = mid + 1
+                        }
+                    }
+                    topNearest.insert((d, cam), at: lo)
+                    if topNearest.count > neededLocal {
+                        topNearest.removeLast()
+                    }
+                }
+            }
+
+            for entry in topNearest {
+                if chosenIds.insert(entry.cam.id).inserted {
+                    chosen.append(entry.cam)
+                }
             }
         }
 
-        // 2. Ensure every global hub remains represented on the globe (up to 6 per region)
-        let byRegion = Dictionary(grouping: catalog, by: { $0.regionTag ?? $0.sourceName })
-        for (_, regionCams) in byRegion.sorted(by: { $0.key < $1.key }) {
-            var addedForRegion = 0
-            let step = max(1, regionCams.count / 6)
-            var idx = 0
-            while idx < regionCams.count && addedForRegion < 6 {
-                let cam = regionCams[idx]
-                if chosenIds.insert(cam.id).inserted {
-                    chosen.append(cam)
-                    addedForRegion += 1
-                }
-                idx += step
+        // 2. Append precomputed global hub representatives
+        let reps = cachedRegionalRepresentativeCameras.isEmpty
+            ? Self.buildRegionalRepresentatives(from: catalog)
+            : cachedRegionalRepresentativeCameras
+        for cam in reps {
+            if chosenIds.insert(cam.id).inserted {
+                chosen.append(cam)
             }
         }
 
@@ -629,28 +759,7 @@ final class LiveActionsStore: ObservableObject {
     }
 
     // 0A. Fintraffic Digitraffic Finland Road & Weather Cameras (Northern Europe)
-    private struct DigitrafficResponse: Decodable {
-        let features: [DigitrafficFeature]
-    }
-    private struct DigitrafficFeature: Decodable {
-        let id: String
-        let geometry: DigitrafficGeometry
-        let properties: DigitrafficProperties
-    }
-    private struct DigitrafficGeometry: Decodable {
-        let coordinates: [Double] // [lon, lat, alt]
-    }
-    private struct DigitrafficProperties: Decodable {
-        let name: String?
-        let collectionStatus: String?
-        let presets: [DigitrafficPreset]?
-    }
-    private struct DigitrafficPreset: Decodable {
-        let id: String
-        let inCollection: Bool?
-    }
-
-    private func fetchDigitrafficFinlandCameras() async -> [LiveActionSignal] {
+    nonisolated private static func fetchDigitrafficFinlandCameras(session: URLSession) async -> [LiveActionSignal] {
         guard let url = URL(string: "https://tie.digitraffic.fi/api/weathercam/v1/stations") else { return [] }
         var req = URLRequest(url: url)
         req.setValue("retehic-osint/1.0", forHTTPHeaderField: "Digitraffic-User")
@@ -704,19 +813,7 @@ final class LiveActionsStore: ObservableObject {
     }
 
     // 0B. Transport for London (TfL) JamCams (JPEG + Live MP4 Loop)
-    private struct TfLPlace: Decodable {
-        let id: String
-        let commonName: String?
-        let lat: Double?
-        let lon: Double?
-        let additionalProperties: [TfLProperty]?
-    }
-    private struct TfLProperty: Decodable {
-        let key: String?
-        let value: String?
-    }
-
-    private func fetchTfLLondonCameras() async -> [LiveActionSignal] {
+    nonisolated private static func fetchTfLLondonCameras(session: URLSession) async -> [LiveActionSignal] {
         guard let url = URL(string: "https://api.tfl.gov.uk/Place/Type/JamCam") else { return [] }
         do {
             let (data, response) = try await session.data(from: url)
@@ -771,34 +868,7 @@ final class LiveActionsStore: ObservableObject {
     }
 
     // 0C. Caltrans District 4 (San Francisco Bay Area Highway CCTV)
-    private struct CaltransResponse: Decodable {
-        let data: [CaltransEntry]
-    }
-    private struct CaltransEntry: Decodable {
-        let cctv: CaltransCCTV
-    }
-    private struct CaltransCCTV: Decodable {
-        let index: String?
-        let inService: String?
-        let location: CaltransLocation
-        let imageData: CaltransImageData
-    }
-    private struct CaltransLocation: Decodable {
-        let locationName: String?
-        let nearbyPlace: String?
-        let latitude: String?
-        let longitude: String?
-        let route: String?
-        let direction: String?
-    }
-    private struct CaltransImageData: Decodable {
-        let `static`: CaltransStaticImage?
-    }
-    private struct CaltransStaticImage: Decodable {
-        let currentImageURL: String?
-    }
-
-    private func fetchCaltransBayAreaCameras() async -> [LiveActionSignal] {
+    nonisolated private static func fetchCaltransBayAreaCameras(session: URLSession) async -> [LiveActionSignal] {
         guard let url = URL(string: "https://cwwp2.dot.ca.gov/data/d4/cctv/cctvStatusD04.json") else { return [] }
         do {
             let (data, response) = try await session.data(from: url)
@@ -853,18 +923,7 @@ final class LiveActionsStore: ObservableObject {
     }
 
     // 0D. City of Austin Mobility Roadway Cameras (Texas, US)
-    private struct AustinCamera: Decodable {
-        let camera_id: String?
-        let location_name: String?
-        let camera_mfg: String?
-        let screenshot_address: String?
-        let location: AustinPoint?
-    }
-    private struct AustinPoint: Decodable {
-        let coordinates: [Double]? // [lon, lat]
-    }
-
-    private func fetchAustinCameras() async -> [LiveActionSignal] {
+    nonisolated private static func fetchAustinCameras(session: URLSession) async -> [LiveActionSignal] {
         guard let url = URL(string: "https://data.austintexas.gov/resource/b4k4-adkb.json?$limit=160&camera_status=TURNED_ON") else { return [] }
         do {
             let (data, response) = try await session.data(from: url)
@@ -915,23 +974,7 @@ final class LiveActionsStore: ObservableObject {
     }
 
     // 0E. Singapore LTA Full-HD Traffic Cameras (Southeast Asia)
-    private struct SingaporeResponse: Decodable {
-        let items: [SingaporeItem]?
-    }
-    private struct SingaporeItem: Decodable {
-        let cameras: [SingaporeCamera]?
-    }
-    private struct SingaporeCamera: Decodable {
-        let camera_id: String?
-        let image: String?
-        let location: SingaporeLocation?
-    }
-    private struct SingaporeLocation: Decodable {
-        let latitude: Double?
-        let longitude: Double?
-    }
-
-    private func fetchSingaporeCameras() async -> [LiveActionSignal] {
+    nonisolated private static func fetchSingaporeCameras(session: URLSession) async -> [LiveActionSignal] {
         guard let url = URL(string: "https://api.data.gov.sg/v1/transport/traffic-images") else { return [] }
         do {
             let (data, response) = try await session.data(from: url)
@@ -981,64 +1024,46 @@ final class LiveActionsStore: ObservableObject {
 
     // MARK: - 1. Live ADS-B Flights (ADSB.lol keyless public API)
 
-    private struct ADSBLolResponse: Decodable {
-        let ac: [ADSBLolAircraft]?
-    }
-
-    private struct ADSBLolAircraft: Decodable {
-        let hex: String?
-        let flight: String?
-        let r: String?
-        let t: String?
-        let altBaro: Double?
-        let gs: Double?
-        let track: Double?
-        let squawk: String?
-        let emergency: String?
-        let lat: Double?
-        let lon: Double?
-
-        enum CodingKeys: String, CodingKey {
-            case hex, flight, r, t, gs, track, squawk, emergency, lat, lon
-            case altBaro = "alt_baro"
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            hex = try c.decodeIfPresent(String.self, forKey: .hex)
-            flight = try c.decodeIfPresent(String.self, forKey: .flight)
-            r = try c.decodeIfPresent(String.self, forKey: .r)
-            t = try c.decodeIfPresent(String.self, forKey: .t)
-            gs = try c.decodeIfPresent(Double.self, forKey: .gs)
-            track = try c.decodeIfPresent(Double.self, forKey: .track)
-            squawk = try c.decodeIfPresent(String.self, forKey: .squawk)
-            emergency = try c.decodeIfPresent(String.self, forKey: .emergency)
-            lat = try c.decodeIfPresent(Double.self, forKey: .lat)
-            lon = try c.decodeIfPresent(Double.self, forKey: .lon)
-
-            if let altDouble = try? c.decodeIfPresent(Double.self, forKey: .altBaro) {
-                altBaro = altDouble
-            } else if let altInt = try? c.decodeIfPresent(Int.self, forKey: .altBaro) {
-                altBaro = Double(altInt)
-            } else {
-                altBaro = 0 // "ground"
-            }
-        }
-    }
-
     private func fetchAircraft(centerLat: Double, centerLon: Double) async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
+        let existingTrails = self.historyTrails
+        let result = await Self.fetchAircraftOffMain(
+            session: self.session,
+            centerLat: centerLat,
+            centerLon: centerLon,
+            existingTrails: existingTrails
+        )
+        if result.error == nil || !result.signals.isEmpty {
+            // Retain satellite trails while replacing aircraft trails with active region aircraft (prevents unbounded growth)
+            var mergedTrails: [String: [LiveActionCoordinate]] = [:]
+            for (k, v) in self.historyTrails where !k.hasPrefix("ac-") {
+                mergedTrails[k] = v
+            }
+            for (k, v) in result.updatedAircraftTrails {
+                mergedTrails[k] = v
+            }
+            self.historyTrails = mergedTrails
+        }
+        return (.aircraft, result.signals, result.error)
+    }
+
+    nonisolated private static func fetchAircraftOffMain(
+        session: URLSession,
+        centerLat: Double,
+        centerLon: Double,
+        existingTrails: [String: [LiveActionCoordinate]]
+    ) async -> (signals: [LiveActionSignal], updatedAircraftTrails: [String: [LiveActionCoordinate]], error: String?) {
         // Radius up to 250 NM around current camera center (ADSB.lol max keyless radius is 250nm)
         let clampedLat = min(85, max(-85, centerLat))
         let clampedLon = min(180, max(-180, centerLon))
         let urlStr = String(format: "https://api.adsb.lol/v2/lat/%.3f/lon/%.3f/dist/250", clampedLat, clampedLon)
         guard let url = URL(string: urlStr) else {
-            return (.aircraft, [], "Invalid URL")
+            return ([], [:], "Invalid URL")
         }
 
         do {
             let (data, response) = try await session.data(from: url)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return (.aircraft, [], "Feed unavailable")
+                return ([], [:], "Feed unavailable")
             }
             let decoded = try JSONDecoder().decode(ADSBLolResponse.self, from: data)
             let now = Date()
@@ -1052,7 +1077,24 @@ final class LiveActionsStore: ObservableObject {
                 return (lhs.altBaro ?? 0) > (rhs.altBaro ?? 0)
             }
 
+            var updatedTrails: [String: [LiveActionCoordinate]] = [:]
+            updatedTrails.reserveCapacity(min(raw.count, 160))
+
+            // Keep rolling trails for up to 160 top aircraft in range
+            for ac in sorted.prefix(160) {
+                guard let lat = ac.lat, let lon = ac.lon, let rawHex = ac.hex else { continue }
+                let id = "ac-\(rawHex.uppercased())"
+                var trail = existingTrails[id] ?? []
+                let pt = LiveActionCoordinate(latitude: lat, longitude: lon)
+                if trail.last != pt {
+                    trail.append(pt)
+                    if trail.count > 24 { trail.removeFirst(trail.count - 24) }
+                }
+                updatedTrails[id] = trail
+            }
+
             var out: [LiveActionSignal] = []
+            out.reserveCapacity(55)
             for ac in sorted.prefix(55) {
                 guard let lat = ac.lat, let lon = ac.lon else { continue }
                 let hex = (ac.hex ?? UUID().uuidString).uppercased()
@@ -1067,15 +1109,7 @@ final class LiveActionsStore: ObservableObject {
                 let squawk = ac.squawk ?? "—"
                 let isEmerg = (ac.emergency != nil && ac.emergency != "none") || squawk == "7700" || squawk == "7600" || squawk == "7500"
 
-                // Append live position to rolling motion trail
-                var trail = historyTrails[id] ?? []
-                let pt = LiveActionCoordinate(latitude: lat, longitude: lon)
-                if trail.last != pt {
-                    trail.append(pt)
-                    if trail.count > 24 { trail.removeFirst(trail.count - 24) }
-                    historyTrails[id] = trail
-                }
-
+                let trail = updatedTrails[id] ?? [LiveActionCoordinate(latitude: lat, longitude: lon)]
                 let subtitle = "\(model) • FL\(Int(altFeet / 100)) • \(reg)"
                 let meta: [MetadataEntry] = [
                     MetadataEntry(key: "ICAO Hex", value: hex),
@@ -1106,39 +1140,29 @@ final class LiveActionsStore: ObservableObject {
                 ))
             }
 
-            return (.aircraft, out, nil)
+            return (out, updatedTrails, nil)
         } catch {
-            return (.aircraft, [], error.localizedDescription)
+            return ([], [:], error.localizedDescription)
         }
     }
 
     // MARK: - 2. Live Satellites & Orbital Tracks (WhereTheISS.at + CelesTrak GP)
 
-    private struct ISSResponse: Decodable {
-        let name: String
-        let id: Int
-        let latitude: Double
-        let longitude: Double
-        let altitude: Double
-        let velocity: Double
-        let visibility: String
-    }
-
-    private struct CelesTrakGP: Decodable {
-        let OBJECT_NAME: String
-        let OBJECT_ID: String?
-        let NORAD_CAT_ID: Int
-        let EPOCH: String
-        let MEAN_MOTION: Double
-        let ECCENTRICITY: Double
-        let INCLINATION: Double
-        let RA_OF_ASC_NODE: Double
-        let ARG_OF_PERICENTER: Double
-        let MEAN_ANOMALY: Double
-    }
-
     private func fetchSatellites() async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
+        let existingISSTrail = historyTrails["sat-25544"] ?? []
+        let result = await Self.fetchSatellitesOffMain(session: self.session, existingISSTrail: existingISSTrail)
+        if let updatedISS = result.updatedISSTrail {
+            historyTrails["sat-25544"] = updatedISS
+        }
+        return (.satellite, result.signals, result.error)
+    }
+
+    nonisolated private static func fetchSatellitesOffMain(
+        session: URLSession,
+        existingISSTrail: [LiveActionCoordinate]
+    ) async -> (signals: [LiveActionSignal], updatedISSTrail: [LiveActionCoordinate]?, error: String?) {
         var results: [LiveActionSignal] = []
+        var updatedISSTrail: [LiveActionCoordinate]? = nil
         let now = Date()
 
         // A. Direct live ISS telemetry + ground-track
@@ -1147,12 +1171,12 @@ final class LiveActionsStore: ObservableObject {
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let iss = try? JSONDecoder().decode(ISSResponse.self, from: data) {
 
-            var trail = historyTrails["sat-25544"] ?? []
+            var trail = existingISSTrail
             let pt = LiveActionCoordinate(latitude: iss.latitude, longitude: iss.longitude)
             if trail.last != pt {
                 trail.append(pt)
                 if trail.count > 30 { trail.removeFirst(trail.count - 30) }
-                historyTrails["sat-25544"] = trail
+                updatedISSTrail = trail
             }
 
             results.append(LiveActionSignal(
@@ -1185,6 +1209,16 @@ final class LiveActionsStore: ObservableObject {
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let elements = try? JSONDecoder().decode([CelesTrakGP].self, from: data) {
 
+            let epochMicroFormatter = DateFormatter()
+            epochMicroFormatter.locale = Locale(identifier: "en_US_POSIX")
+            epochMicroFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+            epochMicroFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"
+
+            let epochSecFormatter = DateFormatter()
+            epochSecFormatter.locale = Locale(identifier: "en_US_POSIX")
+            epochSecFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+            epochSecFormatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+
             let priorityNames = ["ISS (ZARYA)", "CSS (TIANHE)", "HST", "NOAA", "TIANGONG"]
             var seenNames = Set<String>()
             let curated = elements.filter { gp in
@@ -1199,8 +1233,9 @@ final class LiveActionsStore: ObservableObject {
             }.prefix(10)
 
             for gp in curated {
-                guard let pos = Self.propagateKeplerian(gp: gp, at: now) else { continue }
-                let orbitTrack = Self.computeGroundTrack(gp: gp, around: now)
+                guard let epoch = epochMicroFormatter.date(from: gp.EPOCH) ?? epochSecFormatter.date(from: gp.EPOCH),
+                      let pos = Self.propagateKeplerian(gp: gp, epoch: epoch, at: now) else { continue }
+                let orbitTrack = Self.computeGroundTrack(gp: gp, epoch: epoch, around: now)
 
                 if gp.NORAD_CAT_ID == 25544,
                    let idx = results.firstIndex(where: { $0.id == "sat-25544" }) {
@@ -1256,36 +1291,18 @@ final class LiveActionsStore: ObservableObject {
         }
 
         if results.isEmpty {
-            return (.satellite, [], "Orbital feed unavailable")
+            return ([], updatedISSTrail, "Orbital feed unavailable")
         }
-        return (.satellite, results, nil)
+        return (results, updatedISSTrail, nil)
     }
 
     // MARK: - 3. Live USGS Earthquakes (M2.5+ Past 24h)
 
-    private struct USGSResponse: Decodable {
-        let features: [USGSFeature]
-    }
-
-    private struct USGSFeature: Decodable {
-        let id: String
-        let properties: USGSProperties
-        let geometry: USGSGeometry
-    }
-
-    private struct USGSProperties: Decodable {
-        let mag: Double?
-        let place: String?
-        let time: Double?
-        let url: String?
-        let tsunami: Int?
-    }
-
-    private struct USGSGeometry: Decodable {
-        let coordinates: [Double] // [lon, lat, depthKm]
-    }
-
     private func fetchEarthquakes() async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
+        await Self.fetchEarthquakesOffMain(session: self.session)
+    }
+
+    nonisolated private static func fetchEarthquakesOffMain(session: URLSession) async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
         guard let url = URL(string: "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson") else {
             return (.earthquake, [], "Invalid URL")
         }
@@ -1340,58 +1357,11 @@ final class LiveActionsStore: ObservableObject {
 
     // MARK: - 4. Live NASA EONET Natural Events (Wildfires, Cyclones, Volcanoes)
 
-    private struct EONETResponse: Decodable {
-        let events: [EONETEvent]
-    }
-
-    private struct EONETEvent: Decodable {
-        let id: String
-        let title: String
-        let categories: [EONETCategory]
-        let sources: [EONETSource]?
-        let geometry: [EONETGeometry]
-    }
-
-    private struct EONETCategory: Decodable {
-        let id: String
-        let title: String
-    }
-
-    private struct EONETSource: Decodable {
-        let id: String
-        let url: String?
-    }
-
-    private struct EONETGeometry: Decodable {
-        let date: String?
-        let type: String
-        let magnitudeValue: Double?
-        let magnitudeUnit: String?
-        let pointCoordinate: LiveActionCoordinate?
-
-        enum CodingKeys: String, CodingKey {
-            case date, type, magnitudeValue, magnitudeUnit, coordinates
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            date = try c.decodeIfPresent(String.self, forKey: .date)
-            type = try c.decode(String.self, forKey: .type)
-            magnitudeValue = try c.decodeIfPresent(Double.self, forKey: .magnitudeValue)
-            magnitudeUnit = try c.decodeIfPresent(String.self, forKey: .magnitudeUnit)
-
-            if let pair = try? c.decode([Double].self, forKey: .coordinates), pair.count >= 2 {
-                pointCoordinate = LiveActionCoordinate(latitude: pair[1], longitude: pair[0])
-            } else if let poly = try? c.decode([[[Double]]].self, forKey: .coordinates),
-                      let first = poly.first?.first, first.count >= 2 {
-                pointCoordinate = LiveActionCoordinate(latitude: first[1], longitude: first[0])
-            } else {
-                pointCoordinate = nil
-            }
-        }
-    }
-
     private func fetchNaturalEvents() async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
+        await Self.fetchNaturalEventsOffMain(session: self.session)
+    }
+
+    nonisolated private static func fetchNaturalEventsOffMain(session: URLSession) async -> (LiveActionSignalKind, [LiveActionSignal], String?) {
         guard let url = URL(string: "https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=35") else {
             return (.naturalEvent, [], "Invalid URL")
         }
@@ -1454,19 +1424,7 @@ final class LiveActionsStore: ObservableObject {
 
     // MARK: - Orbital Propagation (Keplerian + GMST) & Geodesic Math
 
-    private static func parseCelesTrakEpoch(_ raw: String) -> Date? {
-        let f1 = DateFormatter()
-        f1.locale = Locale(identifier: "en_US_POSIX")
-        f1.timeZone = TimeZone(secondsFromGMT: 0)
-        f1.dateFormat = "yyyy-MM-dd'T'HH:mm:ss.SSSSSS"
-        if let d = f1.date(from: raw) { return d }
-
-        f1.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return f1.date(from: raw)
-    }
-
-    private static func propagateKeplerian(gp: CelesTrakGP, at date: Date) -> (lat: Double, lon: Double, altitudeKm: Double, headingDeg: Double)? {
-        guard let epoch = parseCelesTrakEpoch(gp.EPOCH) else { return nil }
+    nonisolated private static func propagateKeplerian(gp: CelesTrakGP, epoch: Date, at date: Date) -> (lat: Double, lon: Double, altitudeKm: Double, headingDeg: Double)? {
         let dtSeconds = date.timeIntervalSince(epoch)
         let deg2rad = Double.pi / 180.0
         let mu = 398600.4418 // Earth GM (km^3/s^2)
@@ -1529,14 +1487,15 @@ final class LiveActionsStore: ObservableObject {
         return (lat, lon, altitudeKm, (headingDeg + 360).truncatingRemainder(dividingBy: 360))
     }
 
-    private static func computeGroundTrack(gp: CelesTrakGP, around now: Date) -> [LiveActionCoordinate] {
+    nonisolated private static func computeGroundTrack(gp: CelesTrakGP, epoch: Date, around now: Date) -> [LiveActionCoordinate] {
         var pts: [LiveActionCoordinate] = []
+        pts.reserveCapacity(17)
         for step in stride(from: -32, through: 32, by: 4) {
             let sampleDate = now.addingTimeInterval(Double(step) * 60.0)
-            if let p = propagateKeplerian(gp: gp, at: sampleDate) {
+            if let p = propagateKeplerian(gp: gp, epoch: epoch, at: sampleDate) {
                 if let prev = pts.last, abs(prev.longitude - p.lon) > 170 {
                     if step < 0 {
-                        pts.removeAll()
+                        pts.removeAll(keepingCapacity: true)
                     } else {
                         break
                     }
@@ -1547,7 +1506,7 @@ final class LiveActionsStore: ObservableObject {
         return pts
     }
 
-    static func haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
+    nonisolated static func haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double) -> Double {
         let r = 6371.0
         let dLat = (lat2 - lat1) * .pi / 180.0
         let dLon = (lon2 - lon1) * .pi / 180.0
@@ -1558,21 +1517,30 @@ final class LiveActionsStore: ObservableObject {
         return r * c
     }
 
-    static func formatAltitude(_ meters: Double) -> String {
+    nonisolated static func formatAltitude(_ meters: Double) -> String {
         if abs(meters) >= 1000 {
             return String(format: "%.1f km", meters / 1000.0)
         }
         return String(format: "%.0f m", meters)
     }
 
-    static func formatNumber(_ value: Double) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        f.maximumFractionDigits = 0
-        return f.string(from: NSNumber(value: value)) ?? "\(Int(value))"
+    nonisolated static func formatNumber(_ value: Double) -> String {
+        let n = Int(value.rounded())
+        let isNeg = n < 0
+        let digits = Array(String(abs(n)))
+        guard digits.count > 3 else { return "\(n)" }
+        var out = isNeg ? "-" : ""
+        out.reserveCapacity(digits.count + digits.count / 3 + 1)
+        for (i, ch) in digits.enumerated() {
+            if i > 0 && (digits.count - i) % 3 == 0 {
+                out.append(",")
+            }
+            out.append(ch)
+        }
+        return out
     }
 
-    static func formatDMS(_ value: Double, isLat: Bool) -> String {
+    nonisolated static func formatDMS(_ value: Double, isLat: Bool) -> String {
         let hemi = isLat ? (value >= 0 ? "N" : "S") : (value >= 0 ? "E" : "W")
         let absVal = abs(value)
         let deg = Int(absVal)
@@ -1580,5 +1548,235 @@ final class LiveActionsStore: ObservableObject {
         let min = Int(minFloat)
         let sec = Int((minFloat - Double(min)) * 60)
         return String(format: "%02d°%02d'%02d\"%@", deg, min, sec, hemi)
+    }
+}
+
+// MARK: - Nonisolated Feed Decodable DTOs (Decoded Off Main Thread)
+
+private struct DigitrafficResponse: Decodable {
+    let features: [DigitrafficFeature]
+}
+private struct DigitrafficFeature: Decodable {
+    let id: String
+    let geometry: DigitrafficGeometry
+    let properties: DigitrafficProperties
+}
+private struct DigitrafficGeometry: Decodable {
+    let coordinates: [Double] // [lon, lat, alt]
+}
+private struct DigitrafficProperties: Decodable {
+    let name: String?
+    let collectionStatus: String?
+    let presets: [DigitrafficPreset]?
+}
+private struct DigitrafficPreset: Decodable {
+    let id: String
+    let inCollection: Bool?
+}
+
+private struct TfLPlace: Decodable {
+    let id: String
+    let commonName: String?
+    let lat: Double?
+    let lon: Double?
+    let additionalProperties: [TfLProperty]?
+}
+private struct TfLProperty: Decodable {
+    let key: String?
+    let value: String?
+}
+
+private struct CaltransResponse: Decodable {
+    let data: [CaltransEntry]
+}
+private struct CaltransEntry: Decodable {
+    let cctv: CaltransCCTV
+}
+private struct CaltransCCTV: Decodable {
+    let index: String?
+    let inService: String?
+    let location: CaltransLocation
+    let imageData: CaltransImageData
+}
+private struct CaltransLocation: Decodable {
+    let locationName: String?
+    let nearbyPlace: String?
+    let latitude: String?
+    let longitude: String?
+    let route: String?
+    let direction: String?
+}
+private struct CaltransImageData: Decodable {
+    let `static`: CaltransStaticImage?
+}
+private struct CaltransStaticImage: Decodable {
+    let currentImageURL: String?
+}
+
+private struct AustinCamera: Decodable {
+    let camera_id: String?
+    let location_name: String?
+    let camera_mfg: String?
+    let screenshot_address: String?
+    let location: AustinPoint?
+}
+private struct AustinPoint: Decodable {
+    let coordinates: [Double]? // [lon, lat]
+}
+
+private struct SingaporeResponse: Decodable {
+    let items: [SingaporeItem]?
+}
+private struct SingaporeItem: Decodable {
+    let cameras: [SingaporeCamera]?
+}
+private struct SingaporeCamera: Decodable {
+    let camera_id: String?
+    let image: String?
+    let location: SingaporeLocation?
+}
+private struct SingaporeLocation: Decodable {
+    let latitude: Double?
+    let longitude: Double?
+}
+
+private struct ADSBLolResponse: Decodable {
+    let ac: [ADSBLolAircraft]?
+}
+
+private struct ADSBLolAircraft: Decodable {
+    let hex: String?
+    let flight: String?
+    let r: String?
+    let t: String?
+    let altBaro: Double?
+    let gs: Double?
+    let track: Double?
+    let squawk: String?
+    let emergency: String?
+    let lat: Double?
+    let lon: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case hex, flight, r, t, gs, track, squawk, emergency, lat, lon
+        case altBaro = "alt_baro"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        hex = try c.decodeIfPresent(String.self, forKey: .hex)
+        flight = try c.decodeIfPresent(String.self, forKey: .flight)
+        r = try c.decodeIfPresent(String.self, forKey: .r)
+        t = try c.decodeIfPresent(String.self, forKey: .t)
+        gs = try c.decodeIfPresent(Double.self, forKey: .gs)
+        track = try c.decodeIfPresent(Double.self, forKey: .track)
+        squawk = try c.decodeIfPresent(String.self, forKey: .squawk)
+        emergency = try c.decodeIfPresent(String.self, forKey: .emergency)
+        lat = try c.decodeIfPresent(Double.self, forKey: .lat)
+        lon = try c.decodeIfPresent(Double.self, forKey: .lon)
+
+        if let altDouble = try? c.decodeIfPresent(Double.self, forKey: .altBaro) {
+            altBaro = altDouble
+        } else if let altInt = try? c.decodeIfPresent(Int.self, forKey: .altBaro) {
+            altBaro = Double(altInt)
+        } else {
+            altBaro = 0 // "ground"
+        }
+    }
+}
+
+private struct ISSResponse: Decodable {
+    let name: String
+    let id: Int
+    let latitude: Double
+    let longitude: Double
+    let altitude: Double
+    let velocity: Double
+    let visibility: String
+}
+
+private struct CelesTrakGP: Decodable {
+    let OBJECT_NAME: String
+    let OBJECT_ID: String?
+    let NORAD_CAT_ID: Int
+    let EPOCH: String
+    let MEAN_MOTION: Double
+    let ECCENTRICITY: Double
+    let INCLINATION: Double
+    let RA_OF_ASC_NODE: Double
+    let ARG_OF_PERICENTER: Double
+    let MEAN_ANOMALY: Double
+}
+
+private struct USGSResponse: Decodable {
+    let features: [USGSFeature]
+}
+
+private struct USGSFeature: Decodable {
+    let id: String
+    let properties: USGSProperties
+    let geometry: USGSGeometry
+}
+
+private struct USGSProperties: Decodable {
+    let mag: Double?
+    let place: String?
+    let time: Double?
+    let url: String?
+    let tsunami: Int?
+}
+
+private struct USGSGeometry: Decodable {
+    let coordinates: [Double] // [lon, lat, depthKm]
+}
+
+private struct EONETResponse: Decodable {
+    let events: [EONETEvent]
+}
+
+private struct EONETEvent: Decodable {
+    let id: String
+    let title: String
+    let categories: [EONETCategory]
+    let sources: [EONETSource]?
+    let geometry: [EONETGeometry]
+}
+
+private struct EONETCategory: Decodable {
+    let id: String
+    let title: String
+}
+
+private struct EONETSource: Decodable {
+    let id: String
+    let url: String?
+}
+
+private struct EONETGeometry: Decodable {
+    let date: String?
+    let type: String
+    let magnitudeValue: Double?
+    let magnitudeUnit: String?
+    let pointCoordinate: LiveActionCoordinate?
+
+    enum CodingKeys: String, CodingKey {
+        case date, type, magnitudeValue, magnitudeUnit, coordinates
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        date = try c.decodeIfPresent(String.self, forKey: .date)
+        type = try c.decode(String.self, forKey: .type)
+        magnitudeValue = try c.decodeIfPresent(Double.self, forKey: .magnitudeValue)
+        magnitudeUnit = try c.decodeIfPresent(String.self, forKey: .magnitudeUnit)
+
+        if let pair = try? c.decode([Double].self, forKey: .coordinates), pair.count >= 2 {
+            pointCoordinate = LiveActionCoordinate(latitude: pair[1], longitude: pair[0])
+        } else if let poly = try? c.decode([[[Double]]].self, forKey: .coordinates),
+                  let first = poly.first?.first, first.count >= 2 {
+            pointCoordinate = LiveActionCoordinate(latitude: first[1], longitude: first[0])
+        } else {
+            pointCoordinate = nil
+        }
     }
 }

@@ -14,13 +14,23 @@ fi
 
 SDK_PATH="${SDK_PATH:-/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk}"
 
-echo "Building retehic..."
+APP_VERSION="${RETEHIC_VERSION:-}"
+if [[ -z "$APP_VERSION" && -f "$SCRIPT_DIR/VERSION" ]]; then
+  APP_VERSION="$(tr -d '[:space:]' < "$SCRIPT_DIR/VERSION")"
+fi
+if [[ -n "$APP_VERSION" && -f "$APP_BUNDLE/Contents/Info.plist" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${RETEHIC_BUILD_NUMBER:-$APP_VERSION}" "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null || true
+fi
+
+echo "Building retehic ${APP_VERSION:-dev}..."
 swiftc \
   -sdk "$SDK_PATH" \
   -target arm64-apple-macosx14.0 \
   -module-cache-path /tmp/swift-module-cache \
   -parse-as-library \
   -O \
+  -whole-module-optimization \
   "$SCRIPT_DIR"/Sources/OSINTCanva/*.swift \
   -o "$APP_MACOS_DIR/retehic"
 

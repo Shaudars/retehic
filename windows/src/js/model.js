@@ -35,33 +35,47 @@ export const isGroupContainer = (n) => n.type === T.group || n.type === T.folder
 
 // ---- Coordinates -----------------------------------------------------------------------
 
+function parseCoordComponent(rawPart) {
+  const str = rawPart.trim();
+  if (!str) return null;
+  let negative = str.charCodeAt(0) === 45; // '-'
+  let cleaned = "";
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if ((c >= 48 && c <= 57) || c === 46) {
+      cleaned += str[i];
+    } else if (c === 83 || c === 115 || c === 87 || c === 119) {
+      // S, s, W, w
+      negative = true;
+    }
+  }
+  if (cleaned === "") return null;
+  const val = Number(cleaned);
+  if (Number.isNaN(val)) return null;
+  return negative ? -Math.abs(val) : val;
+}
+
 /** Same rules as OSINTNode.parseCoordinatePair in the Swift app. */
 export function parseCoordinatePair(raw) {
-  const parts = String(raw)
-    .split(",")
-    .map((s) => s.trim());
-  if (parts.length < 2) return null;
-
-  const parseComponent = (str) => {
-    const upper = str.toUpperCase();
-    const negative = upper.includes("S") || upper.includes("W") || upper.startsWith("-");
-    const cleaned = [...upper].filter((c) => "0123456789.".includes(c)).join("");
-    const val = Number(cleaned);
-    if (cleaned === "" || Number.isNaN(val)) return null;
-    return negative ? -Math.abs(val) : val;
-  };
-
-  const lat = parseComponent(parts[0]);
-  const lon = parseComponent(parts[1]);
-  if (lat === null || lon === null) return null;
-  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const s = typeof raw === "string" ? raw : String(raw);
+  const c1 = s.indexOf(",");
+  if (c1 < 0) return null;
+  const c2 = s.indexOf(",", c1 + 1);
+  const lat = parseCoordComponent(s.slice(0, c1));
+  if (lat === null || lat < -90 || lat > 90) return null;
+  const lon = parseCoordComponent(c2 < 0 ? s.slice(c1 + 1) : s.slice(c1 + 1, c2));
+  if (lon === null || lon < -180 || lon > 180) return null;
   return { lat, lon };
 }
 
+const META_COORD_KEY_RE = /coord|lat|gps|loc/i;
+
 export function parsedMetadataCoordinate(node) {
-  for (const item of node.metadata) {
-    const k = item.key.toLowerCase();
-    if (k.includes("coord") || k.includes("lat") || k.includes("gps") || k.includes("loc")) {
+  const meta = node.metadata;
+  for (let i = 0; i < meta.length; i++) {
+    const item = meta[i];
+    if (META_COORD_KEY_RE.test(item.key)) {
       const parsed = parseCoordinatePair(item.value);
       if (parsed) return parsed;
     }
@@ -105,10 +119,15 @@ export const BUILT_IN_CITIES = [
 }));
 
 export function lookupKnownPlace(text) {
+  if (!text) return null;
   const lower = String(text).toLowerCase();
-  for (const city of BUILT_IN_CITIES) {
-    if (city.patterns.some((p) => p.test(lower))) {
-      return { name: city.name, lat: city.lat, lon: city.lon };
+  for (let i = 0; i < BUILT_IN_CITIES.length; i++) {
+    const city = BUILT_IN_CITIES[i];
+    const kw = city.keywords;
+    for (let j = 0; j < kw.length; j++) {
+      if (lower.includes(kw[j]) && city.patterns[j].test(lower)) {
+        return { name: city.name, lat: city.lat, lon: city.lon };
+      }
     }
   }
   return null;

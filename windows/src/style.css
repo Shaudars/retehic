@@ -71,6 +71,7 @@ code {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
   min-width: 0;
+  contain: layout paint style;
 }
 #body {
   position: relative;
@@ -133,6 +134,7 @@ code {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  contain: layout paint style;
 }
 #sidebar {
   border-right: 1px solid var(--line);
@@ -146,10 +148,12 @@ code {
   min-height: 0;
   background: var(--canvas);
   overflow: hidden;
+  contain: layout paint style;
 }
 .host {
   position: absolute;
   inset: 0;
+  contain: strict;
 }
 .graph-canvas {
   display: block;
@@ -444,6 +448,7 @@ textarea {
   flex: 1;
   overflow: auto;
   padding: 6px 6px 10px;
+  contain: layout paint;
 }
 .sec-head {
   display: flex;
@@ -470,6 +475,8 @@ textarea {
   border-radius: 8px;
   cursor: pointer;
   border: 1px solid transparent;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 40px;
 }
 .row:hover {
   background: rgba(255, 255, 255, 0.06);
@@ -564,6 +571,7 @@ textarea {
   gap: 12px;
   pointer-events: none;
   z-index: 5;
+  contain: layout style;
 }
 #hud-bottom > * {
   pointer-events: auto;
@@ -768,6 +776,7 @@ textarea {
   flex: 1;
   overflow: auto;
   padding: 4px 14px 24px;
+  contain: layout paint;
 }
 .sec-block {
   padding: 12px 0;
@@ -1225,6 +1234,7 @@ textarea {
   flex: 1;
   overflow: auto;
   min-height: 0;
+  contain: layout paint;
 }
 .se-pad {
   padding: 16px;
@@ -1413,6 +1423,142 @@ textarea {
 }
 .switch input:checked + span::after {
   transform: translateX(16px);
+}
+
+/* ---- In-App Update Notification Card & Toolbar Pill ------------------------------------- */
+.uc-pill {
+  background: var(--cyan) !important;
+  color: #081018 !important;
+  border-color: var(--cyan) !important;
+  font-weight: 700;
+}
+.uc-pill:hover {
+  filter: brightness(1.08);
+}
+#toolbar .uc-pill > span {
+  display: inline !important;
+}
+.update-card {
+  position: fixed;
+  top: 58px;
+  right: 16px;
+  z-index: 1900;
+  width: 348px;
+  max-width: calc(100vw - 32px);
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: rgba(20, 24, 36, 0.94);
+  border: 1px solid rgba(64, 217, 224, 0.5);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-card[hidden] {
+  display: none !important;
+}
+.update-card.is-ok {
+  border-color: rgba(48, 209, 88, 0.55);
+}
+.update-card.is-err {
+  border-color: rgba(255, 93, 93, 0.6);
+}
+.uc-row,
+.uc-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.uc-head {
+  align-items: center;
+}
+.uc-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.uc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.uc-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--cyan);
+  color: #081018;
+  font: 700 10.5px var(--mono);
+}
+.uc-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(64, 217, 224, 0.16);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.uc-ico.ok {
+  background: rgba(48, 209, 88, 0.16);
+}
+.uc-ico.err {
+  background: rgba(255, 93, 93, 0.16);
+}
+.uc-notes {
+  padding: 8px 9px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.32);
+  font-size: 12px;
+  color: rgba(232, 235, 243, 0.9);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.uc-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.uc-install {
+  background: var(--cyan) !important;
+  color: #081018 !important;
+  border-color: var(--cyan) !important;
+  font-weight: 700;
+}
+.uc-install:hover {
+  filter: brightness(1.08);
+}
+.uc-pct {
+  font: 700 12px var(--mono);
+  color: var(--cyan);
+}
+.uc-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.uc-bar-fill {
+  height: 100%;
+  background: var(--cyan);
+  border-radius: 999px;
+  transition: width 0.14s ease-out;
+}
+@keyframes uc-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.uc-spin {
+  width: 28px;
+  height: 28px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  animation: uc-rot 1s linear infinite;
 }
 
 /* ---- Toast -------------------------------------------------------------------------------- */

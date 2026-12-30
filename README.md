@@ -90,6 +90,7 @@ Both editions share the exact same `.osint.json` case format and core investigat
 | **3D Globe & Map Providers** | Apple 3D Globe (*Hybrid*, *Standard*, *Satellite*) + OpenStreetMap | Offline 3D Orthographic Globe (`d3-geo`) + OpenStreetMap + Esri Satellite (`Leaflet`) |
 | **Live Actions Tracking & Public Camera Viewer** | Included (9 keyless global feeds + live camera viewer) | Not yet ported |
 | **OSINT Search Engine & Dork Matrix** | Included | Included |
+| **In-App Auto-Updater** | Included (GitHub Release notification + 1-click `.app` swap & relaunch) | Included (GitHub Release notification + 1-click NSIS / portable self-update & relaunch) |
 | **Keyboard Shortcuts** | `⌘` (`Cmd`) shortcuts | `Ctrl` shortcuts (`Ctrl+S`, `Ctrl+O`, `Ctrl+K`, `Ctrl+F`) |
 
 See [`windows/README.md`](windows/README.md) for detailed notes on the Windows implementation.
@@ -135,14 +136,12 @@ npx tauri build
 - Portable executable: `windows\src-tauri\target\release\retehic.exe`
 - Development live window: `npx tauri dev` (or `npm run serve` to preview `src/` in a browser at `http://localhost:8080`)
 
-### CI & Automated Releases
+### CI, Automated Releases & Zero-Terminal In-App Updates
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) automatically verifies both the **macOS** (`macos-15`) and **Windows** (`windows-latest`) builds on pushes to `main` and via manual **Actions → Build and release → Run workflow** dispatch. Pushing a version tag publishes all release artifacts automatically:
+[`.github/workflows/build.yml`](.github/workflows/build.yml) automatically builds both the **macOS** (`macos-15`) and **Windows** (`windows-latest`) apps on every push to `main` (or `v*` tag), stamps the resolved version into both app manifests, generates SHA-256 checksums in `latest.json`, and publishes a new GitHub Release automatically:
 
-```zsh
-git tag v1.0.1
-git push origin v1.0.1
-```
+- **Commit directly on GitHub (no terminal required):** Pushing any commit to `main` auto-increments the patch release (e.g., `v1.0.1`, `v1.0.2`), or you can edit [`VERSION`](VERSION) (e.g., `1.1.0`) in your commit to set a specific version.
+- **In-app notification & 1-click upgrade:** Running copies of `retehic` on macOS and Windows check GitHub Releases automatically on launch, on window focus, and every 15 minutes in the background (or manually via **File → Check for Updates…**). When a new release is detected, a notification banner pops up—clicking **Update & Relaunch** verifies the SHA-256 checksum, preserves your open investigation canvas, installs the update in place (replacing `retehic.app` on macOS, running the silent user-level NSIS updater or swapping the portable `.exe` on Windows), and relaunches automatically.
 
 ---
 

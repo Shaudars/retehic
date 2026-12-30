@@ -142,7 +142,7 @@ enum SearchProviderCategory: String, CaseIterable, Identifiable {
 }
 
 struct OSINTSearchProviderCard: Identifiable {
-    let id = UUID()
+    var id: String { name }
     let name: String
     let subtitle: String
     let category: SearchProviderCategory
@@ -626,14 +626,25 @@ struct SearchEngineWindowView: View {
     // MARK: - Tab 2: Local Graph Correlation
 
     private var graphCorrelationWorkspace: some View {
-        let q = controller.queryText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = controller.queryText.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = graphViewModel.graph.nodes.filter { node in
             guard !q.isEmpty else { return true }
-            if node.label.lowercased().contains(q) { return true }
-            if node.subtitle.lowercased().contains(q) { return true }
-            if node.locationName.lowercased().contains(q) { return true }
-            if node.notes.lowercased().contains(q) { return true }
-            if node.metadata.contains(where: { $0.key.lowercased().contains(q) || $0.value.lowercased().contains(q) }) { return true }
+            if node.label.localizedCaseInsensitiveContains(q) { return true }
+            if node.subtitle.localizedCaseInsensitiveContains(q) { return true }
+            if node.locationName.localizedCaseInsensitiveContains(q) { return true }
+            if node.notes.localizedCaseInsensitiveContains(q) { return true }
+            if node.metadata.contains(where: {
+                $0.key.localizedCaseInsensitiveContains(q) || $0.value.localizedCaseInsensitiveContains(q)
+            }) {
+                return true
+            }
+            if node.groupedNodes.contains(where: {
+                $0.label.localizedCaseInsensitiveContains(q) ||
+                $0.subtitle.localizedCaseInsensitiveContains(q) ||
+                $0.notes.localizedCaseInsensitiveContains(q)
+            }) {
+                return true
+            }
             return false
         }
 
@@ -672,7 +683,7 @@ struct SearchEngineWindowView: View {
                                 Label(loc.locationLabel, systemImage: "globe.europe.africa.fill")
                                     .font(.caption2)
                                     .foregroundStyle(.cyan)
-                                Text("• \(graphViewModel.connectedEdges(for: node.id).count) connections")
+                                Text("• \(graphViewModel.connectionCount(for: node.id)) connections")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }

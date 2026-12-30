@@ -2,22 +2,43 @@ import SwiftUI
 
 struct GraphCanvasView: View {
     @ObservedObject var viewModel: GraphViewModel
+    @ObservedObject private var viewport: GraphViewportState
     var trailingHudInset: CGFloat = 0
 
     @State private var dragStartPan: CGSize? = nil
     @State private var nodeDragStartPositions: [UUID: CGPoint] = [:]
     @State private var lastMagnification: CGFloat = 1.0
 
+    init(viewModel: GraphViewModel, trailingHudInset: CGFloat = 0) {
+        self.viewModel = viewModel
+        self.viewport = viewModel.viewport
+        self.trailingHudInset = trailingHudInset
+    }
+
     var body: some View {
+        let currentTick = viewport.physicsTick
+        let activeFocusId = viewport.hoveredNodeId ?? viewModel.selectedNodeId
+        let activeNeighbors = activeFocusId.map { viewModel.neighbors(of: $0) } ?? []
+        let currentZoom = viewport.zoomScale
+        let currentPan = viewport.panOffset
+
         GeometryReader { geo in
             let center = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             let usableWidth = max(0, geo.size.width - trailingHudInset)
 
             ZStack {
-                // Background Grid Canvas
+                // Background Grid & Batched Edges Canvas
                 Canvas { context, size in
-                    drawGrid(context: &context, size: size, center: center)
-                    drawEdges(context: &context, size: size, center: center)
+                    drawGrid(context: &context, size: size, center: center, zoom: currentZoom, pan: currentPan)
+                    drawEdges(
+                        context: &context,
+                        size: size,
+                        center: center,
+                        zoom: currentZoom,
+                        pan: currentPan,
+                        activeFocusId: activeFocusId,
+                        tick: currentTick
+                    )
                 }
                 .background(Color(red: 0.07, green: 0.08, blue: 0.11))
                 .contentShape(Rectangle())
@@ -35,12 +56,15 @@ struct GraphCanvasView: View {
 
                 // Interactive Nodes Overlay
                 ForEach(viewModel.graph.nodes) { node in
-                    let screenPos = graphToScreen(node.position, center: center)
+                    let screenPos = CGPoint(
+                        x: center.x + currentPan.width + node.x * currentZoom,
+                        y: center.y + currentPan.height + node.y * currentZoom
+                    )
                     let isSelected = viewModel.selectedNodeId == node.id
-                    let isHovered = viewModel.hoveredNodeId == node.id
+                    let isHovered = viewport.hoveredNodeId == node.id
                     let isConnectingSource = viewModel.connectingFromNodeId == node.id
                     let isMatched = viewModel.matchesFilter(node)
-                    let isNeighborOfActive = isConnectedToActive(node.id)
+                    let isNeighborOfActive = activeNeighbors.contains(node.id)
 
                     NodeBadgeView(
                         node: node,
@@ -49,15 +73,20 @@ struct GraphCanvasView: View {
                         isConnectingSource: isConnectingSource,
                         isHighlightedNeighbor: isNeighborOfActive,
                         isDimmed: !isMatched,
-                        zoomScale: viewModel.zoomScale
+                        zoomScale: currentZoom
                     )
+                    .equatable()
                     .position(screenPos)
                     .onHover { hovering in
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            if hovering {
-                                viewModel.hoveredNodeId = node.id
-                            } else if viewModel.hoveredNodeId == node.id {
-                                viewModel.hoveredNodeId = nil
+                        if hovering {
+                            if viewport.hoveredNodeId != node.id {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    viewport.hoveredNodeId = node.id
+                                }
+                            }
+                        } else if viewport.hoveredNodeId == node.id {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                viewport.hoveredNodeId = nil
                             }
                         }
                     }
@@ -66,9 +95,9 @@ struct GraphCanvasView: View {
                             handleNodeTap(node)
                         }
                     }
-                    .gesture(nodeDragGesture(for: node))
+                    .gesture(nodeDragGesture(for: node.id))
                     .contextMenu {
-                        nodeContextMenu(for: node)
+                        nodeContextMenu(for: node.id)
                     }
                 }
 
@@ -121,117 +150,101 @@ struct GraphCanvasView: View {
     // MARK: - Context Menu
 
     @ViewBuilder
-    private func nodeContextMenu(for node: OSINTNode) -> some View {
-        Button {
-            viewModel.connectingFromNodeId = node.id
-        } label: {
-            Label("Connect to Another Node…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
-        }
-
-        Button {
-            withAnimation(.spring(duration: 0.25)) {
-                viewModel.viewMode = .globe
-            }
-            viewModel.focusOnNode(node.id, zoomToStreetLevel: true)
-        } label: {
-            Label("View on 3D Globe / Street Map", systemImage: "globe.europe.africa.fill")
-        }
-
-        Button {
-            viewModel.pickAndAddPictures(to: node.id)
-        } label: {
-            Label(
-                node.type == .folder ? "Add Pictures to Folder…" : "Add Picture to Node Profile…",
-                systemImage: "photo.badge.plus"
-            )
-        }
-
-        Menu("Attach New Node / Folder") {
+    private func nodeContextMenu(for nodeId: UUID) -> some View {
+        if let node = viewModel.node(for: nodeId) {
             Button {
-                viewModel.addNode(type: .folder, attachTo: node.id, relationship: "pictures folder")
+                viewModel.connectingFromNodeId = node.id
             } label: {
-                Label("Picture Folder", systemImage: "folder.fill")
+                Label("Connect to Another Node…", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
             }
 
             Button {
-                viewModel.addNode(type: .group, attachTo: node.id, relationship: "group")
+                withAnimation(.spring(duration: 0.25)) {
+                    viewModel.viewMode = .globe
+                }
+                viewModel.focusOnNode(node.id, zoomToStreetLevel: true)
             } label: {
-                Label("Node Group", systemImage: "rectangle.3.group.fill")
+                Label("View on 3D Globe / Street Map", systemImage: "globe.europe.africa.fill")
             }
 
-            Divider()
+            Button {
+                viewModel.pickAndAddPictures(to: node.id)
+            } label: {
+                Label(
+                    node.type == .folder ? "Add Pictures to Folder…" : "Add Picture to Node Profile…",
+                    systemImage: "photo.badge.plus"
+                )
+            }
 
-            ForEach(NodeType.pointTypes) { pointType in
+            Menu("Attach New Node / Folder") {
                 Button {
-                    viewModel.addNode(type: pointType, attachTo: node.id)
+                    viewModel.addNode(type: .folder, attachTo: node.id, relationship: "pictures folder")
                 } label: {
-                    Label(pointType.rawValue, systemImage: pointType.systemIcon)
+                    Label("Picture Folder", systemImage: "folder.fill")
+                }
+
+                Button {
+                    viewModel.addNode(type: .group, attachTo: node.id, relationship: "group")
+                } label: {
+                    Label("Node Group", systemImage: "rectangle.3.group.fill")
+                }
+
+                Divider()
+
+                ForEach(NodeType.pointTypes) { pointType in
+                    Button {
+                        viewModel.addNode(type: pointType, attachTo: node.id)
+                    } label: {
+                        Label(pointType.rawValue, systemImage: pointType.systemIcon)
+                    }
                 }
             }
-        }
 
-        if node.type != .base {
-            Menu("Combine into Group") {
-                Button {
-                    viewModel.createGroup(combining: [node.id], title: "\(node.label) Group")
-                } label: {
-                    Label("Create New Group with This Node", systemImage: "plus.rectangle.on.rectangle")
-                }
+            if node.type != .base {
+                Menu("Combine into Group") {
+                    Button {
+                        viewModel.createGroup(combining: [node.id], title: "\(node.label) Group")
+                    } label: {
+                        Label("Create New Group with This Node", systemImage: "plus.rectangle.on.rectangle")
+                    }
 
-                let existingGroups = viewModel.availableGroups.filter { $0.id != node.id }
-                if !existingGroups.isEmpty {
-                    Divider()
-                    ForEach(existingGroups) { grp in
-                        Button {
-                            viewModel.combineNode(node.id, intoGroup: grp.id)
-                        } label: {
-                            Label("Add to \"\(grp.label)\"", systemImage: "rectangle.3.group.fill")
+                    let existingGroups = viewModel.availableGroups.filter { $0.id != node.id }
+                    if !existingGroups.isEmpty {
+                        Divider()
+                        ForEach(existingGroups) { grp in
+                            Button {
+                                viewModel.combineNode(node.id, intoGroup: grp.id)
+                            } label: {
+                                Label("Add to \"\(grp.label)\"", systemImage: "rectangle.3.group.fill")
+                            }
                         }
                     }
                 }
             }
-        }
 
-        if node.type == .group && !node.groupedNodes.isEmpty {
+            if node.type == .group && !node.groupedNodes.isEmpty {
+                Button {
+                    viewModel.ungroupAll(groupId: node.id)
+                } label: {
+                    Label("Ungroup All (\(node.groupedNodes.count) Nodes)", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+            }
+
             Button {
-                viewModel.ungroupAll(groupId: node.id)
+                if let idx = viewModel.nodeIndex(for: node.id) {
+                    viewModel.graph.nodes[idx].isPinned.toggle()
+                }
             } label: {
-                Label("Ungroup All (\(node.groupedNodes.count) Nodes)", systemImage: "arrow.up.left.and.arrow.down.right")
+                Label(node.isPinned ? "Unpin Position" : "Pin Position", systemImage: node.isPinned ? "pin.slash" : "pin.fill")
             }
-        }
 
-        Button {
-            if let idx = viewModel.graph.nodes.firstIndex(where: { $0.id == node.id }) {
-                viewModel.graph.nodes[idx].isPinned.toggle()
+            Divider()
+
+            Button(role: .destructive) {
+                viewModel.deleteNode(node.id)
+            } label: {
+                Label("Delete Node", systemImage: "trash")
             }
-        } label: {
-            Label(node.isPinned ? "Unpin Position" : "Pin Position", systemImage: node.isPinned ? "pin.slash" : "pin.fill")
-        }
-
-        Divider()
-
-        Button(role: .destructive) {
-            viewModel.deleteNode(node.id)
-        } label: {
-            Label("Delete Node", systemImage: "trash")
-        }
-    }
-
-    // MARK: - Coordinate Conversions
-
-    private func graphToScreen(_ point: CGPoint, center: CGPoint) -> CGPoint {
-        CGPoint(
-            x: center.x + viewModel.panOffset.width + point.x * viewModel.zoomScale,
-            y: center.y + viewModel.panOffset.height + point.y * viewModel.zoomScale
-        )
-    }
-
-    private func isConnectedToActive(_ nodeId: UUID) -> Bool {
-        let activeId = viewModel.hoveredNodeId ?? viewModel.selectedNodeId
-        guard let activeId, activeId != nodeId else { return false }
-        return viewModel.graph.edges.contains {
-            ($0.sourceId == activeId && $0.targetId == nodeId) ||
-            ($0.sourceId == nodeId && $0.targetId == activeId)
         }
     }
 
@@ -249,23 +262,26 @@ struct GraphCanvasView: View {
         }
     }
 
-    private func nodeDragGesture(for node: OSINTNode) -> some Gesture {
+    private func nodeDragGesture(for nodeId: UUID) -> some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { value in
-                if nodeDragStartPositions[node.id] == nil {
-                    nodeDragStartPositions[node.id] = node.position
-                    viewModel.selectedNodeId = node.id
+                if nodeDragStartPositions[nodeId] == nil {
+                    nodeDragStartPositions[nodeId] = viewModel.node(for: nodeId)?.position ?? .zero
+                    if viewModel.selectedNodeId != nodeId {
+                        viewModel.selectedNodeId = nodeId
+                    }
                 }
-                guard let start = nodeDragStartPositions[node.id] else { return }
+                guard let start = nodeDragStartPositions[nodeId] else { return }
+                let scale = viewport.zoomScale
                 let newPos = CGPoint(
-                    x: start.x + value.translation.width / viewModel.zoomScale,
-                    y: start.y + value.translation.height / viewModel.zoomScale
+                    x: start.x + value.translation.width / scale,
+                    y: start.y + value.translation.height / scale
                 )
-                viewModel.beginDraggingNode(node.id, to: newPos)
+                viewModel.beginDraggingNode(nodeId, to: newPos)
             }
             .onEnded { _ in
-                nodeDragStartPositions.removeValue(forKey: node.id)
-                viewModel.endDraggingNode(node.id)
+                nodeDragStartPositions.removeValue(forKey: nodeId)
+                viewModel.endDraggingNode(nodeId)
             }
     }
 
@@ -273,10 +289,10 @@ struct GraphCanvasView: View {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
                 if dragStartPan == nil {
-                    dragStartPan = viewModel.panOffset
+                    dragStartPan = viewport.panOffset
                 }
                 guard let start = dragStartPan else { return }
-                viewModel.panOffset = CGSize(
+                viewport.panOffset = CGSize(
                     width: start.width + value.translation.width,
                     height: start.height + value.translation.height
                 )
@@ -291,8 +307,8 @@ struct GraphCanvasView: View {
             .onChanged { value in
                 let delta = value / lastMagnification
                 lastMagnification = value
-                let nextScale = viewModel.zoomScale * delta
-                viewModel.zoomScale = min(max(nextScale, 0.35), 2.75)
+                let nextScale = viewport.zoomScale * delta
+                viewport.zoomScale = min(max(nextScale, 0.35), 2.75)
             }
             .onEnded { _ in
                 lastMagnification = 1.0
@@ -301,13 +317,15 @@ struct GraphCanvasView: View {
 
     // MARK: - Canvas Drawing
 
-    private func drawGrid(context: inout GraphicsContext, size: CGSize, center: CGPoint) {
+    private func drawGrid(context: inout GraphicsContext, size: CGSize, center: CGPoint, zoom: CGFloat, pan: CGSize) {
         let baseStep: CGFloat = 44
-        let step = baseStep * viewModel.zoomScale
+        let step = baseStep * zoom
         guard step > 12 else { return }
 
-        let offsetX = (center.x + viewModel.panOffset.width).truncatingRemainder(dividingBy: step)
-        let offsetY = (center.y + viewModel.panOffset.height).truncatingRemainder(dividingBy: step)
+        var offsetX = (center.x + pan.width).truncatingRemainder(dividingBy: step)
+        var offsetY = (center.y + pan.height).truncatingRemainder(dividingBy: step)
+        if offsetX < 0 { offsetX += step }
+        if offsetY < 0 { offsetY += step }
 
         var path = Path()
         var x = offsetX
@@ -322,47 +340,111 @@ struct GraphCanvasView: View {
         context.fill(path, with: .color(Color.white.opacity(0.08)))
     }
 
-    private func drawEdges(context: inout GraphicsContext, size: CGSize, center: CGPoint) {
-        let nodesById = Dictionary(uniqueKeysWithValues: viewModel.graph.nodes.map { ($0.id, $0) })
-        let activeFocusId = viewModel.hoveredNodeId ?? viewModel.selectedNodeId
+    private func drawEdges(
+        context: inout GraphicsContext,
+        size: CGSize,
+        center: CGPoint,
+        zoom: CGFloat,
+        pan: CGSize,
+        activeFocusId: UUID?,
+        tick: UInt64
+    ) {
+        _ = tick
+        let nodes = viewModel.graph.nodes
+        let edges = viewModel.graph.edges
+        let resolvedPairs = viewModel.resolvedEdgeIndices()
+        guard !resolvedPairs.isEmpty else { return }
 
-        for edge in viewModel.graph.edges {
-            guard let source = nodesById[edge.sourceId],
-                  let target = nodesById[edge.targetId] else { continue }
+        let margin: CGFloat = 90
+        let minX = -margin
+        let minY = -margin
+        let maxX = size.width + margin
+        let maxY = size.height + margin
+        let showLabels = viewModel.showEdgeLabels && zoom > 0.65
+        let labelFont = Font.system(size: max(9, 10 * zoom), weight: .medium, design: .rounded)
+        let transX = center.x + pan.width
+        let transY = center.y + pan.height
 
-            let p1 = graphToScreen(source.position, center: center)
-            let p2 = graphToScreen(target.position, center: center)
+        var matchedPath = Path()
+        var hasMatched = false
+        var dimmedPath = Path()
+        var hasDimmed = false
+        var focusedDraws: [(p1: CGPoint, p2: CGPoint, color: Color, label: String, showLabel: Bool)] = []
+        var unfocusedLabels: [(mid: CGPoint, label: String)] = []
 
+        for pair in resolvedPairs {
+            guard pair.sourceIndex < nodes.count,
+                  pair.targetIndex < nodes.count,
+                  pair.edgeIndex < edges.count else { continue }
+            let source = nodes[pair.sourceIndex]
+            let target = nodes[pair.targetIndex]
+
+            let p1 = CGPoint(x: transX + source.x * zoom, y: transY + source.y * zoom)
+            let p2 = CGPoint(x: transX + target.x * zoom, y: transY + target.y * zoom)
+
+            // Fast viewport bounding-box cull
+            if (p1.x < minX && p2.x < minX) || (p1.x > maxX && p2.x > maxX) ||
+               (p1.y < minY && p2.y < minY) || (p1.y > maxY && p2.y > maxY) {
+                continue
+            }
+
+            let edge = edges[pair.edgeIndex]
             let isFocusedEdge = activeFocusId == source.id || activeFocusId == target.id
             let bothMatch = viewModel.matchesFilter(source) && viewModel.matchesFilter(target)
 
-            var line = Path()
-            line.move(to: p1)
-            line.addLine(to: p2)
-
-            let strokeColor: Color
-            let lineWidth: CGFloat
-
             if isFocusedEdge {
-                strokeColor = source.type.color.opacity(0.90)
-                lineWidth = 2.5 * viewModel.zoomScale
+                focusedDraws.append((
+                    p1: p1,
+                    p2: p2,
+                    color: source.type.color.opacity(0.90),
+                    label: edge.label,
+                    showLabel: showLabels && !edge.label.isEmpty && bothMatch
+                ))
             } else if bothMatch {
-                strokeColor = Color.white.opacity(0.24)
-                lineWidth = 1.4 * viewModel.zoomScale
+                matchedPath.move(to: p1)
+                matchedPath.addLine(to: p2)
+                hasMatched = true
+                if showLabels && !edge.label.isEmpty {
+                    let mid = CGPoint(x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5)
+                    if mid.x >= minX && mid.x <= maxX && mid.y >= minY && mid.y <= maxY {
+                        unfocusedLabels.append((mid: mid, label: edge.label))
+                    }
+                }
             } else {
-                strokeColor = Color.white.opacity(0.06)
-                lineWidth = 1.0 * viewModel.zoomScale
+                dimmedPath.move(to: p1)
+                dimmedPath.addLine(to: p2)
+                hasDimmed = true
             }
+        }
 
-            context.stroke(line, with: .color(strokeColor), lineWidth: max(lineWidth, 0.8))
+        if hasDimmed {
+            context.stroke(dimmedPath, with: .color(Color.white.opacity(0.06)), lineWidth: max(1.0 * zoom, 0.8))
+        }
+        if hasMatched {
+            context.stroke(matchedPath, with: .color(Color.white.opacity(0.24)), lineWidth: max(1.4 * zoom, 0.8))
+        }
 
-            // Draw relationship label at midpoint
-            if viewModel.showEdgeLabels, !edge.label.isEmpty, bothMatch, viewModel.zoomScale > 0.65 {
-                let mid = CGPoint(x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2)
-                let text = Text(edge.label)
-                    .font(.system(size: max(9, 10 * viewModel.zoomScale), weight: .medium, design: .rounded))
-                    .foregroundColor(isFocusedEdge ? .white.opacity(0.95) : .white.opacity(0.55))
+        let focusedWidth = max(2.5 * zoom, 0.8)
+        for item in focusedDraws {
+            var line = Path()
+            line.move(to: item.p1)
+            line.addLine(to: item.p2)
+            context.stroke(line, with: .color(item.color), lineWidth: focusedWidth)
+        }
 
+        for item in unfocusedLabels {
+            let text = Text(item.label)
+                .font(labelFont)
+                .foregroundColor(.white.opacity(0.55))
+            context.draw(text, at: item.mid, anchor: .center)
+        }
+
+        for item in focusedDraws where item.showLabel {
+            let mid = CGPoint(x: (item.p1.x + item.p2.x) * 0.5, y: (item.p1.y + item.p2.y) * 0.5)
+            if mid.x >= minX && mid.x <= maxX && mid.y >= minY && mid.y <= maxY {
+                let text = Text(item.label)
+                    .font(labelFont)
+                    .foregroundColor(.white.opacity(0.95))
                 context.draw(text, at: mid, anchor: .center)
             }
         }
@@ -463,7 +545,7 @@ struct GraphCanvasView: View {
     }
 }
 
-struct NodeBadgeView: View {
+struct NodeBadgeView: View, Equatable {
     let node: OSINTNode
     let isSelected: Bool
     let isHovered: Bool
@@ -471,6 +553,23 @@ struct NodeBadgeView: View {
     let isHighlightedNeighbor: Bool
     let isDimmed: Bool
     let zoomScale: CGFloat
+
+    static func == (lhs: NodeBadgeView, rhs: NodeBadgeView) -> Bool {
+        lhs.node.id == rhs.node.id &&
+        lhs.isSelected == rhs.isSelected &&
+        lhs.isHovered == rhs.isHovered &&
+        lhs.isConnectingSource == rhs.isConnectingSource &&
+        lhs.isHighlightedNeighbor == rhs.isHighlightedNeighbor &&
+        lhs.isDimmed == rhs.isDimmed &&
+        lhs.zoomScale == rhs.zoomScale &&
+        lhs.node.type == rhs.node.type &&
+        lhs.node.isPinned == rhs.node.isPinned &&
+        lhs.node.label == rhs.node.label &&
+        lhs.node.subtitle == rhs.node.subtitle &&
+        lhs.node.groupedNodes.count == rhs.node.groupedNodes.count &&
+        lhs.node.pictures.count == rhs.node.pictures.count &&
+        lhs.node.pictures.first?.id == rhs.node.pictures.first?.id
+    }
 
     var body: some View {
         let r = node.type.radius * zoomScale
@@ -538,7 +637,8 @@ struct NodeBadgeView: View {
                             .foregroundStyle(node.type.color)
                             .shadow(color: .black.opacity(0.45), radius: 3)
                     }
-                } else if let primaryPic = node.pictures.first, let nsImg = primaryPic.nsImage {
+                } else if let primaryPic = node.pictures.first,
+                          let nsImg = primaryPic.thumbnail(maxPixelSize: 160) ?? primaryPic.nsImage {
                     // Node with a profile picture: show circular profile avatar with colored border + corner type icon
                     Image(nsImage: nsImg)
                         .resizable()

@@ -11,6 +11,7 @@ import { initSidebar } from "./sidebar.js";
 import { initInspector } from "./inspector.js";
 import { openSearchEngine } from "./search.js";
 import { exportInvestigation, importInvestigation } from "./io.js";
+import { updater } from "./updater.js";
 
 const toolbar = $("#toolbar");
 const stage = $("#stage");
@@ -30,6 +31,7 @@ toolbar.innerHTML = `
   <button class="btn toggle" id="tb-physics" title="Toggle live force simulation">${svg("bolt", 15)}<span>Physics</span></button>
   <button class="btn toggle" id="tb-labels" title="Toggle edge labels">${svg("doc", 15)}<span>Edge labels</span></button>
   <span class="grow"></span>
+  <button class="btn uc-pill" id="tb-update" hidden></button>
   <button class="btn primary" id="tb-search" title="OSINT Search Engine (Ctrl+K)">${svg("search", 15)}<span>Search Engine</span></button>
   <button class="btn" id="tb-file" title="File">${svg("menu", 15)}<span>File</span>${svg("down", 12)}</button>
   <button class="icon-btn" id="tb-inspector" title="Toggle inspector">${svg("inspector", 17)}</button>`;
@@ -40,6 +42,7 @@ const graphView = new GraphView(graphHost);
 const globeView = new GlobeView(globeHost);
 initSidebar($("#sidebar"));
 initInspector($("#inspector"));
+updater.init({ cardEl: $("#update-card"), toolbarBtnEl: $("#tb-update") });
 
 // ---- Confirm helper ------------------------------------------------------------------------------
 
@@ -57,7 +60,12 @@ function confirmDialog(title, message, okLabel, onOk) {
 
 // ---- Toolbar actions -----------------------------------------------------------------------------
 
-$("#tb-view").addEventListener("click", (e) => {
+const tbView = $("#tb-view");
+const tbConnect = $("#tb-connect");
+const tbPhysics = $("#tb-physics");
+const tbLabels = $("#tb-labels");
+
+tbView.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-v]");
   if (b) store.setViewMode(b.dataset.v);
 });
@@ -72,7 +80,7 @@ $("#tb-add").addEventListener("click", (e) => {
   ]);
 });
 
-$("#tb-connect").addEventListener("click", () => {
+tbConnect.addEventListener("click", () => {
   if (store.connectingFromId) {
     store.connectingFromId = null;
     store.notify("view");
@@ -83,11 +91,11 @@ $("#tb-connect").addEventListener("click", () => {
   }
 });
 
-$("#tb-physics").addEventListener("click", () => {
+tbPhysics.addEventListener("click", () => {
   store.physics = !store.physics;
   store.notify("view");
 });
-$("#tb-labels").addEventListener("click", () => {
+tbLabels.addEventListener("click", () => {
   store.edgeLabels = !store.edgeLabels;
   store.notify("view");
   graphView.dirty = true;
@@ -95,9 +103,14 @@ $("#tb-labels").addEventListener("click", () => {
 $("#tb-search").addEventListener("click", () => openSearchEngine({}));
 
 $("#tb-file").addEventListener("click", (e) => {
+  const updLabel = updater.availableUpdate
+    ? `Update Available (${updater.availableUpdate.tag})…`
+    : `Check for Updates… (v${updater.currentVersion})`;
   dropdown(e.currentTarget, [
     { label: "Export Investigation (.json)…", icon: "save", hint: "Ctrl+S", run: exportInvestigation },
     { label: "Import Investigation (.json)…", icon: "open", hint: "Ctrl+O", run: importInvestigation },
+    { divider: true },
+    { label: updLabel, icon: "refresh", run: () => updater.checkForUpdates(true) },
     { divider: true },
     {
       label: "Load Sample Investigation",
@@ -117,6 +130,17 @@ const app = $("#app");
 const FLOAT_W = 1060;
 const state = { sidebar: window.innerWidth >= 1000, inspector: window.innerWidth >= FLOAT_W };
 let wasFloat = window.innerWidth < FLOAT_W;
+let resizeRaf = 0;
+
+function scheduleViewResize() {
+  if (resizeRaf) return;
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = 0;
+    graphView.resize();
+    globeView.resize();
+  });
+}
+
 function applyPanels() {
   const isFloat = window.innerWidth < FLOAT_W;
   if (isFloat !== wasFloat) {
@@ -127,10 +151,7 @@ function applyPanels() {
   app.classList.toggle("no-sidebar", !state.sidebar);
   app.classList.toggle("no-inspector", !state.inspector);
   app.classList.toggle("float-inspector", isFloat);
-  requestAnimationFrame(() => {
-    graphView.resize();
-    globeView.resize();
-  });
+  scheduleViewResize();
 }
 $("#tb-sidebar").addEventListener("click", () => {
   state.sidebar = !state.sidebar;
@@ -140,7 +161,7 @@ $("#tb-inspector").addEventListener("click", () => {
   state.inspector = !state.inspector;
   applyPanels();
 });
-window.addEventListener("resize", applyPanels);
+window.addEventListener("resize", applyPanels, { passive: true });
 window.addEventListener("retehic:open-inspector", () => {
   if (!state.inspector) {
     state.inspector = true;
@@ -197,26 +218,62 @@ hudProvider.addEventListener("click", (e) => {
   }
 });
 
+// Cached HUD element references to avoid querySelectorAll on high-frequency zoom/view events
+const viewBtns = Array.from(tbView.querySelectorAll("button"));
+const legendChips = Array.from(legend.querySelectorAll(".chip"));
+const provBtns = Array.from(hudProvider.querySelectorAll("[data-p]"));
+const elZpct = $("#zpct");
+const elProvPlace = $("#prov-place");
+const elProvPlaceSpan = $("#prov-place span");
+let lastZpct = "";
+let lastBanner = "";
+let lastTitle = "";
+
+function renderZoomPct() {
+  const next = store.viewMode === "graph" ? `${Math.round(store.zoom * 100)}%` : globeView.zoomLabel();
+  if (next !== lastZpct) {
+    lastZpct = next;
+    elZpct.textContent = next;
+  }
+}
+
+function renderTitle() {
+  const next = `${store.graph.title} — retehic`;
+  if (next !== lastTitle) {
+    lastTitle = next;
+    document.title = next;
+  }
+}
+
 function renderHud() {
   const isGraph = store.viewMode === "graph";
-  for (const b of $("#tb-view").querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === store.viewMode);
-  $("#tb-physics").classList.toggle("on", store.physics);
-  $("#tb-physics").hidden = !isGraph;
-  $("#tb-labels").classList.toggle("on", store.edgeLabels);
-  $("#tb-labels").hidden = !isGraph;
-  $("#tb-connect").classList.toggle("on", !!store.connectingFromId);
+  for (let i = 0; i < viewBtns.length; i++) {
+    const b = viewBtns[i];
+    b.classList.toggle("on", b.dataset.v === store.viewMode);
+  }
+  tbPhysics.classList.toggle("on", store.physics);
+  tbPhysics.hidden = !isGraph;
+  tbLabels.classList.toggle("on", store.edgeLabels);
+  tbLabels.hidden = !isGraph;
+  tbConnect.classList.toggle("on", !!store.connectingFromId);
 
-  for (const b of legend.querySelectorAll(".chip")) {
-    b.classList.toggle("on", store.typeFilter === b.dataset.type);
-    b.classList.toggle("faded", !!store.typeFilter && store.typeFilter !== b.dataset.type);
+  const tf = store.typeFilter;
+  for (let i = 0; i < legendChips.length; i++) {
+    const b = legendChips[i];
+    const dt = b.dataset.type;
+    b.classList.toggle("on", tf === dt);
+    b.classList.toggle("faded", !!tf && tf !== dt);
   }
   legend.hidden = !isGraph;
-  $("#zpct").textContent = isGraph ? `${Math.round(store.zoom * 100)}%` : globeView.zoomLabel();
+  renderZoomPct();
 
   hudProvider.hidden = isGraph;
-  for (const b of hudProvider.querySelectorAll("[data-p]")) b.classList.toggle("on", b.dataset.p === store.globeProvider);
-  $("#prov-place").classList.toggle("primary", store.placingLocation);
-  $("#prov-place span").textContent = store.placingLocation ? "Click the map…" : "Place node";
+  for (let i = 0; i < provBtns.length; i++) {
+    const b = provBtns[i];
+    b.classList.toggle("on", b.dataset.p === store.globeProvider);
+  }
+  elProvPlace.classList.toggle("primary", store.placingLocation);
+  elProvPlaceSpan.textContent = store.placingLocation ? "Click the map…" : "Place node";
 
   let banner = "";
   const src = store.connectingFromId ? store.node(store.connectingFromId) : null;
@@ -226,14 +283,17 @@ function renderHud() {
     const n = store.selectedNode;
     banner = `<div class="banner glass warn">${svg("crosshair", 15, "#ffd60a")}<span>Click the ${store.globeProvider === "globe" ? "globe" : "map"} to place <b>${esc(n?.label ?? "node")}</b></span><button class="btn small" id="b-cancel">Cancel</button></div>`;
   }
-  hudTop.innerHTML = banner;
-  hudTop.querySelector("#b-cancel")?.addEventListener("click", () => {
-    store.connectingFromId = null;
-    store.placingLocation = false;
-    store.notify("view");
-  });
+  if (banner !== lastBanner) {
+    lastBanner = banner;
+    hudTop.innerHTML = banner;
+    hudTop.querySelector("#b-cancel")?.addEventListener("click", () => {
+      store.connectingFromId = null;
+      store.placingLocation = false;
+      store.notify("view");
+    });
+  }
 
-  document.title = `${store.graph.title} — retehic`;
+  renderTitle();
 }
 
 function applyMode() {
@@ -247,6 +307,15 @@ function applyMode() {
 }
 
 store.on((reason) => {
+  if (reason === "anim") return;
+  if (reason === "zoom") {
+    renderZoomPct();
+    return;
+  }
+  if (reason === "title") {
+    renderTitle();
+    return;
+  }
   if (reason === "mode") applyMode();
   renderHud();
 });
@@ -309,4 +378,4 @@ window.addEventListener("contextmenu", (e) => {
 });
 
 // Test / debugging hook (harmless in production).
-window.retehic = { store, graphView, globeView };
+window.retehic = { store, graphView, globeView, updater };

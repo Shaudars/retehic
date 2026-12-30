@@ -55,18 +55,33 @@ export const ICONS = {
   check: ["M5 12.5l4.5 4.5L19 7.5"],
   arrowup: ["M12 19V5M6 11l6-6 6 6"],
   swap: ["M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"],
+  refresh: ["M21 4v6h-6", "M3 20v-6h6", "M20.5 9A9 9 0 0 0 5.6 5.6L21 10M3 14l15.4 4.4A9 9 0 0 1 3.5 15"],
+  download: [C(12, 12, 9), "M12 7.5v8M8.5 12.5L12 16l3.5-3.5"],
   layers: ["M12 3l9 5-9 5-9-5z", "M3 13l9 5 9-5"],
   ungroup: ["M3 3h7v7H3z", "M14 14h7v7h-7z", "M14 10l7-7M17 3h4v4"],
 };
 
-const pathCache = new Map();
+const combinedPathCache = new Map();
+const pathListCache = new Map();
+const svgCache = new Map();
+
+function singlePath2d(name) {
+  let p = combinedPathCache.get(name);
+  if (!p) {
+    p = new Path2D((ICONS[name] || ICONS.custom).join(" "));
+    combinedPathCache.set(name, p);
+  }
+  return p;
+}
 
 /** Path2D list for canvas drawing (24x24 coordinate space). */
 export function paths2d(name) {
-  if (!pathCache.has(name)) {
-    pathCache.set(name, (ICONS[name] || ICONS.custom).map((d) => new Path2D(d)));
+  let list = pathListCache.get(name);
+  if (!list) {
+    list = [singlePath2d(name)];
+    pathListCache.set(name, list);
   }
-  return pathCache.get(name);
+  return list;
 }
 
 /** Draw an icon centered at (cx, cy) with the given pixel size. */
@@ -79,12 +94,18 @@ export function drawIcon(ctx, name, cx, cy, size, color, lineWidth = 1.8) {
   ctx.lineWidth = lineWidth;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
-  for (const p of paths2d(name)) ctx.stroke(p);
+  ctx.stroke(singlePath2d(name));
   ctx.restore();
 }
 
-/** Inline SVG markup. */
+/** Cached inline SVG markup. */
 export function svg(name, size = 16, color = "currentColor", width = 1.9) {
-  const body = (ICONS[name] || ICONS.custom).map((d) => `<path d="${d}"/>`).join("");
-  return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+  const key = `${name}|${size}|${color}|${width}`;
+  let out = svgCache.get(key);
+  if (out === undefined) {
+    const body = (ICONS[name] || ICONS.custom).map((d) => `<path d="${d}"/>`).join("");
+    out = `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+    svgCache.set(key, out);
+  }
+  return out;
 }

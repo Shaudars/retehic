@@ -24,18 +24,14 @@ Development with live window: `npx tauri dev`.
 
 ### Without a Windows machine
 
-Run the **Build and release** workflow (Actions tab, "Run workflow"). It builds on a Windows runner and uploads the
-installer and portable exe as the `retehic-windows` artifact.
+Every push to `main` (or a `v*` tag, or manual **Actions → Build and release → Run workflow**) builds both the macOS
+and Windows editions on GitHub Actions, stamps the release version from `../VERSION` (auto-incrementing patch releases
+if that version tag already exists), and publishes `retehic-windows-setup.exe`, `retehic-windows-portable.exe`, and
+`latest.json` (with SHA-256 checksums) to GitHub Releases.
 
-To publish a new release with both the macOS and Windows downloads, push a version tag:
-
-```powershell
-git tag v1.0.1
-```
-
-```powershell
-git push origin v1.0.1
-```
+Installed and portable copies of `retehic` check GitHub Releases automatically in the background (and via **File → Check
+for Updates…**), display an in-app notification banner when a newer release is available, and upgrade + relaunch in one
+click while restoring the open investigation canvas.
 
 ### Try the UI in a browser
 

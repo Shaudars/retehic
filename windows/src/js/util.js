@@ -14,15 +14,30 @@ export function uid() {
   return id.toUpperCase();
 }
 
-export const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+export const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+const ESC_TEST = /[&<>"']/;
+const ESC_ALL = /[&<>"']/g;
+const ESC_MAP = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
 export function esc(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+  if (value === null || value === undefined || value === "") return "";
+  const s = typeof value === "string" ? value : String(value);
+  return ESC_TEST.test(s) ? s.replace(ESC_ALL, (c) => ESC_MAP[c]) : s;
+}
+
+const hexACache = new Map();
+
+/** Cached `#rrggbb` + alpha -> `rgba(r,g,b,a)` string (zero per-frame hex parsing). */
+export function hexA(hex, a) {
+  const key = `${hex}|${a}`;
+  let out = hexACache.get(key);
+  if (out === undefined) {
+    const n = parseInt(hex.slice(1), 16);
+    out = `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    hexACache.set(key, out);
+  }
+  return out;
 }
 
 export function $(selector, root = document) {
@@ -42,10 +57,34 @@ export function html(markup) {
 
 export function debounce(fn, ms) {
   let t = null;
-  return (...args) => {
-    clearTimeout(t);
-    t = setTimeout(() => fn(...args), ms);
+  let lastArgs = null;
+  const wrapped = (...args) => {
+    lastArgs = args;
+    if (t !== null) clearTimeout(t);
+    t = setTimeout(() => {
+      t = null;
+      const a = lastArgs;
+      lastArgs = null;
+      fn(...a);
+    }, ms);
   };
+  wrapped.flush = () => {
+    if (t !== null) {
+      clearTimeout(t);
+      t = null;
+      const a = lastArgs;
+      lastArgs = null;
+      fn(...a);
+    }
+  };
+  wrapped.cancel = () => {
+    if (t !== null) {
+      clearTimeout(t);
+      t = null;
+      lastArgs = null;
+    }
+  };
+  return wrapped;
 }
 
 export function fmtCoord(lat, lon) {
@@ -71,13 +110,14 @@ export function stableStringify(value) {
 }
 
 let toastTimer = null;
+let toastHost = null;
 export function toast(message, kind = "ok") {
-  let host = document.getElementById("toast");
-  if (!host) return;
-  host.textContent = message;
-  host.className = `toast show ${kind}`;
+  if (!toastHost || !toastHost.isConnected) toastHost = document.getElementById("toast");
+  if (!toastHost) return;
+  toastHost.textContent = message;
+  toastHost.className = `toast show ${kind}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    host.className = "toast";
+    if (toastHost) toastHost.className = "toast";
   }, 2600);
 }

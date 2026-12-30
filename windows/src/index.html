@@ -5,7 +5,7 @@
     <!-- No inline or remote scripts: a hostile investigation file must not be able to run code. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org https://server.arcgisonline.com; connect-src 'self' ipc: http://ipc.localhost https://api.github.com https://github.com https://objects.githubusercontent.com https://release-assets.githubusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>retehic</title>
@@ -31,13 +31,14 @@
         </main>
         <aside id="inspector"></aside>
       </div>
+      <div id="update-card" class="update-card glass" hidden role="region" aria-label="Application update"></div>
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
     </div>
 
-    <script src="vendor/d3-array.min.js"></script>
-    <script src="vendor/d3-geo.min.js"></script>
-    <script src="vendor/topojson-client.min.js"></script>
-    <script src="vendor/leaflet.js"></script>
+    <script defer src="vendor/d3-array.min.js"></script>
+    <script defer src="vendor/d3-geo.min.js"></script>
+    <script defer src="vendor/topojson-client.min.js"></script>
+    <script defer src="vendor/leaflet.js"></script>
     <script type="module" src="js/main.js"></script>
   </body>
 </html>

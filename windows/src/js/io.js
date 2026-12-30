@@ -146,18 +146,41 @@ function loadImage(file) {
 
 /** Re-encode to JPEG (quality 0.82, like the macOS app) and cap the longest side to keep files small. */
 async function compressToJPEGBase64(file, maxSide = 2048) {
-  const img = await loadImage(file);
-  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-  const w = Math.max(1, Math.round(img.naturalWidth * scale));
-  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+  let source;
+  let nw;
+  let nh;
+  let bitmap = null;
+  if (typeof createImageBitmap === "function") {
+    try {
+      bitmap = await createImageBitmap(file);
+      source = bitmap;
+      nw = bitmap.width;
+      nh = bitmap.height;
+    } catch {
+      bitmap = null;
+    }
+  }
+  if (!source) {
+    const img = await loadImage(file);
+    source = img;
+    nw = img.naturalWidth;
+    nh = img.naturalHeight;
+  }
+  const scale = Math.min(1, maxSide / Math.max(nw, nh));
+  const w = Math.max(1, Math.round(nw * scale));
+  const h = Math.max(1, Math.round(nh * scale));
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext("2d");
+  const ctx = canvas.getContext("2d", { alpha: false });
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, w, h);
-  ctx.drawImage(img, 0, 0, w, h);
-  return canvas.toDataURL("image/jpeg", 0.82).split(",")[1];
+  ctx.drawImage(source, 0, 0, w, h);
+  if (bitmap) bitmap.close();
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+  canvas.width = 0;
+  canvas.height = 0;
+  return dataUrl.slice(dataUrl.indexOf(",") + 1);
 }
 
 export async function addPictureFiles(nodeId, files) {

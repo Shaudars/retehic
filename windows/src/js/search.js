@@ -2,7 +2,7 @@
 
 import { store } from "./store.js";
 import { T, typeInfo, lookupKnownPlace, parseCoordinatePair, makeMeta } from "./model.js";
-import { esc } from "./util.js";
+import { esc, debounce } from "./util.js";
 import { svg } from "./icons.js";
 import { modal } from "./ui.js";
 import { openExternal, copyText } from "./io.js";
@@ -84,7 +84,16 @@ export function openSearchEngine({ query, tab } = {}) {
 
   const root = document.createElement("div");
   root.className = "se";
-  const m = modal({ title: "retehic — OSINT Search Engine", body: root, wide: true, onClose: () => (current = null) });
+  let debouncedInput = null;
+  const m = modal({
+    title: "retehic — OSINT Search Engine",
+    body: root,
+    wide: true,
+    onClose: () => {
+      debouncedInput?.cancel();
+      current = null;
+    },
+  });
   m.el.querySelector(".modal").classList.add("xl");
 
   let banner = null;
@@ -230,11 +239,23 @@ export function openSearchEngine({ query, tab } = {}) {
       };
     } else if (state.tab === "correlation") {
       const ql = query.toLowerCase();
-      const matches = store.graph.nodes.filter((n) => {
-        if (!ql) return true;
-        const has = (s) => String(s).toLowerCase().includes(ql);
-        return has(n.label) || has(n.subtitle) || has(n.locationName) || has(n.notes) || n.metadata.some((m) => has(m.key) || has(m.value));
-      });
+      const matches = !ql
+        ? store.graph.nodes
+        : store.graph.nodes.filter((n) => {
+            if (!ql.includes("\0") && store._nodeSearchBlob(n).includes(ql)) return true;
+            const has = (s) => String(s).toLowerCase().includes(ql);
+            return (
+              has(n.label) ||
+              has(n.subtitle) ||
+              has(n.locationName) ||
+              has(n.notes) ||
+              n.metadata.some((m) => has(m.key) || has(m.value)) ||
+              n.groupedNodes.some((g) => has(g.label) || has(g.subtitle) || has(g.notes))
+            );
+          });
+      const globeSvg = svg("globe", 11, "#40d9e0");
+      const graphSvg = svg("graph", 13);
+      const flySvg = svg("globe", 13);
       work.innerHTML = `<div class="se-pad">
         <h4>Active Graph Correlation (${matches.length} matching nodes)</h4>
         <p class="muted">Cross-reference your search query against existing nodes, metadata attributes, notes, and geotagged locations in the open investigation.</p>
@@ -242,13 +263,14 @@ export function openSearchEngine({ query, tab } = {}) {
           .map((n) => {
             const info = typeInfo(n.type);
             const loc = store.resolvedLocation(n);
+            const deg = store.degree(n.id);
             return `<div class="corr" style="--c:${info.color}">
               <span class="corr-ico">${svg(info.icon, 18, info.color)}</span>
               <div class="corr-main"><div><b>${esc(n.label)}</b><span class="tag" style="--c:${info.color}">${esc(n.type)}</span></div>
               <div class="muted clamp2">${esc(n.notes || n.subtitle)}</div>
-              <div class="corr-meta"><span class="cy">${svg("globe", 11, "#40d9e0")} ${esc(loc.locationLabel)}</span><span class="muted">• ${store.connectedEdges(n.id).length} connections</span></div></div>
-              <button class="btn small" data-act="focus" data-id="${n.id}">${svg("graph", 13)}<span>Focus on Graph</span></button>
-              <button class="btn primary small" data-act="fly" data-id="${n.id}">${svg("globe", 13)}<span>Fly on Globe</span></button></div>`;
+              <div class="corr-meta"><span class="cy">${globeSvg} ${esc(loc.locationLabel)}</span><span class="muted">• ${deg} connections</span></div></div>
+              <button class="btn small" data-act="focus" data-id="${n.id}">${graphSvg}<span>Focus on Graph</span></button>
+              <button class="btn primary small" data-act="fly" data-id="${n.id}">${flySvg}<span>Fly on Globe</span></button></div>`;
           })
           .join("")}</div>`;
       work.onclick = (e) => {
@@ -285,11 +307,17 @@ export function openSearchEngine({ query, tab } = {}) {
   }
 
   function render() {
+    debouncedInput?.cancel();
     renderSide();
     renderHeader();
     renderWork();
     renderBanner();
   }
+
+  debouncedInput = debounce(() => {
+    renderHeader();
+    renderWork();
+  }, 55);
 
   root.querySelector("#se-side").addEventListener("click", (e) => {
     const tab = e.target.closest("[data-tab]");
@@ -306,17 +334,19 @@ export function openSearchEngine({ query, tab } = {}) {
   });
   q.addEventListener("input", () => {
     state.query = q.value;
-    renderHeader();
-    renderWork();
+    clearBtn.hidden = !state.query;
+    debouncedInput();
   });
   q.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
+      debouncedInput.flush();
       recordQuery(state.query);
       renderSide();
     }
   });
   entity.addEventListener("change", () => (state.entity = entity.value));
   clearBtn.addEventListener("click", () => {
+    debouncedInput.cancel();
     state.query = "";
     q.value = "";
     renderHeader();
@@ -324,6 +354,7 @@ export function openSearchEngine({ query, tab } = {}) {
     q.focus();
   });
   root.querySelector("#se-run").addEventListener("click", () => {
+    debouncedInput.cancel();
     recordQuery(state.query);
     state.tab = "recon";
     render();
@@ -331,6 +362,7 @@ export function openSearchEngine({ query, tab } = {}) {
   selBtn.addEventListener("click", () => {
     const sel = store.selectedNode;
     if (!sel) return;
+    debouncedInput.cancel();
     state.query = sel.label;
     recordQuery(sel.label);
     render();

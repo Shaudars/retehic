@@ -5,44 +5,109 @@
 
 import { store } from "./store.js";
 import { typeInfo } from "./model.js";
-import { clamp, esc } from "./util.js";
+import { clamp, esc, hexA } from "./util.js";
 import { svg } from "./icons.js";
 import { showMenu } from "./ui.js";
 import { nodeMenu } from "./graphview.js";
 
 const RAD = Math.PI / 180;
+const TAU = Math.PI * 2;
+const SIN_HORIZON_CLIP = Math.sin(0.02); // cos(PI/2 - 0.02), exact match for geoDistance <= PI/2 - 0.02
 
-/** Points along the great circle between two coordinates, longitudes kept continuous. */
+const arcCache = new Map();
+
+/** Points along the great circle between two coordinates, longitudes kept continuous (cached). */
 export function greatCircle(lat1, lon1, lat2, lon2, steps = 48) {
+  const key = `${lat1},${lon1},${lat2},${lon2},${steps}`;
+  const cached = arcCache.get(key);
+  if (cached) return cached;
+
   const p1 = lat1 * RAD;
   const l1 = lon1 * RAD;
   const p2 = lat2 * RAD;
   const l2 = lon2 * RAD;
-  const d = 2 * Math.asin(Math.sqrt(Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2));
+  const sinDp = Math.sin((p2 - p1) * 0.5);
+  const sinDl = Math.sin((l2 - l1) * 0.5);
+  const cosP1 = Math.cos(p1);
+  const cosP2 = Math.cos(p2);
+  const d = 2 * Math.asin(Math.sqrt(sinDp * sinDp + cosP1 * cosP2 * sinDl * sinDl));
   if (!d || Number.isNaN(d)) return [[lat1, lon1], [lat2, lon2]];
-  const pts = [];
+
+  const sinD = Math.sin(d);
+  const invSinD = 1 / sinD;
+  const x1 = cosP1 * Math.cos(l1);
+  const y1 = cosP1 * Math.sin(l1);
+  const z1 = Math.sin(p1);
+  const x2 = cosP2 * Math.cos(l2);
+  const y2 = cosP2 * Math.sin(l2);
+  const z2 = Math.sin(p2);
+
+  const pts = new Array(steps + 1);
   let prevLon = lon1;
   for (let i = 0; i <= steps; i++) {
     const f = i / steps;
-    const A = Math.sin((1 - f) * d) / Math.sin(d);
-    const B = Math.sin(f * d) / Math.sin(d);
-    const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
-    const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
-    const z = A * Math.sin(p1) + B * Math.sin(p2);
+    const A = Math.sin((1 - f) * d) * invSinD;
+    const B = Math.sin(f * d) * invSinD;
+    const x = A * x1 + B * x2;
+    const y = A * y1 + B * y2;
+    const z = A * z1 + B * z2;
     const lat = Math.atan2(z, Math.sqrt(x * x + y * y)) / RAD;
     let lon = Math.atan2(y, x) / RAD;
     while (lon - prevLon > 180) lon -= 360;
     while (lon - prevLon < -180) lon += 360;
     prevLon = lon;
-    pts.push([lat, lon]);
+    pts[i] = [lat, lon];
   }
+
+  if (arcCache.size >= 4096) arcCache.clear();
+  arcCache.set(key, pts);
   return pts;
 }
 
-function hexA(hex, a) {
-  const n = parseInt(hex.slice(1), 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+// Singleton pre-converted world geometry (parsed and merged once across the session)
+let worldCache = null;
+let worldPromise = null;
+
+function ensureWorldData() {
+  if (worldCache) return Promise.resolve(worldCache);
+  if (worldPromise) return worldPromise;
+  if (typeof fetch !== "function") return Promise.resolve(null);
+  worldPromise = fetch("vendor/countries-110m.json")
+    .then((res) => res.json())
+    .then((world) => {
+      // Merge country polygons once to eliminate duplicate internal-border clipping during fill,
+      // and extract interior borders once as a single MultiLineString mesh.
+      const landMerged = topojson.merge(world, world.objects.countries.geometries);
+      const borders = topojson.mesh(world, world.objects.countries, (a, b) => a !== b);
+      const graticule = d3.geoGraticule10();
+      worldCache = { world, landMerged, borders, graticule };
+      return worldCache;
+    })
+    .catch((err) => {
+      worldPromise = null;
+      console.warn("world data unavailable", err);
+      return null;
+    });
+  return worldPromise;
 }
+
+function makePinIcon(pinClass, info) {
+  return L.divIcon({
+    className: "",
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+    html: `<div class="${pinClass}" style="--c:${info.color}">${svg(info.icon, 15, "#fff", 2.1)}</div>`,
+  });
+}
+
+// Reusable GeoJSON LineString wrapper to avoid per-edge allocations during 3D globe rendering
+const SHARED_ARC = {
+  type: "LineString",
+  coordinates: [
+    [0, 0],
+    [0, 0],
+  ],
+};
 
 export class GlobeView {
   constructor(container) {
@@ -53,7 +118,7 @@ export class GlobeView {
       <div class="map-hint" hidden></div>`;
     this.wrap = this.el.querySelector(".globe-wrap");
     this.canvas = this.el.querySelector(".globe-canvas");
-    this.ctx = this.canvas.getContext("2d");
+    this.ctx = this.canvas.getContext("2d", { alpha: false });
     this.mapWrap = this.el.querySelector(".map-wrap");
     this.mapEl = this.el.querySelector(".map-el");
     this.hint = this.el.querySelector(".map-hint");
@@ -62,43 +127,90 @@ export class GlobeView {
     this.w = 1;
     this.h = 1;
     this.dpr = 1;
+    this._rectLeft = 0;
+    this._rectTop = 0;
+    this._rectValid = false;
+    this._cursor = "grab";
     this.center = { lon: store.globeFocus.lon, lat: store.globeFocus.lat };
     this.k = 2.6;
     this.anim = null;
     this.drag = null;
     this.hoverId = null;
     this.world = null;
-    this.land = null;
+    this.landMerged = null;
     this.borders = null;
-    this.dirty = true;
+    this.graticule = null;
+    this._dirty = true;
+    this._raf = 0;
     this.pins = [];
+
+    // Cached projected Path2D layers for static camera frames (hover/select/filter changes)
+    this._camKey = "";
+    this._gratPath2D = null;
+    this._landPath2D = null;
+    this._bordersPath2D = null;
+    this._arcsKey = "";
+    this._matchArcsPath2D = null;
+    this._dimArcsPath2D = null;
+    this._textWidths = new Map();
 
     this.map = null;
     this.tileLayer = null;
-    this.markers = new Map();
-    this.lines = [];
+    this._markerEntries = new Map();
+    this._lineEntries = new Map();
     this.tileErrors = 0;
     this.lastFocusN = store.globeFocus.n;
 
-    this.loadWorld();
+    // Warm world geometry during idle time after initial 2D graph startup
+    const warm = () => this.loadWorld();
+    if (typeof requestIdleCallback === "function") requestIdleCallback(warm, { timeout: 800 });
+    else setTimeout(warm, 300);
+
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.el);
     this.bindGlobe();
 
     store.on((reason) => this.onStore(reason));
-    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  get dirty() {
+    return this._dirty;
+  }
+
+  set dirty(v) {
+    this._dirty = !!v;
+    if (v) this.scheduleFrame();
+  }
+
+  scheduleFrame() {
+    if (!this.active || this.provider !== "globe" || this._raf) return;
+    this._raf = requestAnimationFrame((t) => this.loop(t));
+  }
+
+  cancelFrame() {
+    if (this._raf) {
+      cancelAnimationFrame(this._raf);
+      this._raf = 0;
+    }
+  }
+
+  setCursor(c) {
+    if (this._cursor !== c) {
+      this._cursor = c;
+      this.canvas.style.cursor = c;
+    }
   }
 
   async loadWorld() {
-    try {
-      const res = await fetch("vendor/countries-110m.json");
-      this.world = await res.json();
-      this.land = topojson.feature(this.world, this.world.objects.countries);
-      this.borders = topojson.mesh(this.world, this.world.objects.countries, (a, b) => a !== b);
-      this.dirty = true;
-    } catch (err) {
-      console.warn("world data unavailable", err);
-    }
+    if (this.landMerged) return;
+    const data = await ensureWorldData();
+    if (!data) return;
+    this.world = data.world;
+    this.landMerged = data.landMerged;
+    this.borders = data.borders;
+    this.graticule = data.graticule;
+    this._camKey = "";
+    this.dirty = true;
   }
 
   get provider() {
@@ -108,7 +220,12 @@ export class GlobeView {
   setActive(on) {
     this.active = on;
     this.el.style.display = on ? "" : "none";
-    if (!on) return;
+    if (!on) {
+      this.cancelFrame();
+      return;
+    }
+    this.loadWorld();
+    this._arcsKey = "";
     this.resize();
     this.applyProvider();
     this.dirty = true;
@@ -116,29 +233,44 @@ export class GlobeView {
 
   resize() {
     const r = this.el.getBoundingClientRect();
+    this._rectLeft = r.left;
+    this._rectTop = r.top;
+    this._rectValid = true;
     if (r.width < 2 || r.height < 2) return;
-    this.dpr = window.devicePixelRatio || 1;
+    const dpr = window.devicePixelRatio || 1;
+    const cw = Math.round(r.width * dpr);
+    const ch = Math.round(r.height * dpr);
+    const sizeChanged = r.width !== this.w || r.height !== this.h || dpr !== this.dpr;
+    this.dpr = dpr;
     this.w = r.width;
     this.h = r.height;
-    this.canvas.width = Math.round(r.width * this.dpr);
-    this.canvas.height = Math.round(r.height * this.dpr);
-    this.canvas.style.width = `${r.width}px`;
-    this.canvas.style.height = `${r.height}px`;
-    this.dirty = true;
-    this.map?.invalidateSize();
+    if (cw !== this.canvas.width || ch !== this.canvas.height) {
+      this.canvas.width = cw;
+      this.canvas.height = ch;
+      this.canvas.style.width = `${r.width}px`;
+      this.canvas.style.height = `${r.height}px`;
+      this._camKey = "";
+    }
+    if (sizeChanged) {
+      this.dirty = true;
+      if (this.active && this.provider !== "globe" && this.map) {
+        this.map.invalidateSize({ pan: false });
+      }
+    }
   }
 
   // ---- store events -----------------------------------------------------------------------
 
   onStore(reason) {
     if (!this.active) return;
+    if (reason === "anim" || reason === "title" || reason === "zoom") return;
     if (reason === "globe-zoom-in") return this.zoomBy(1);
     if (reason === "globe-zoom-out") return this.zoomBy(-1);
     if (reason === "provider" || reason === "mode") this.applyProvider();
     if (reason === "globe-focus") this.applyFocus();
     if (reason === "view" || reason === "provider" || reason === "mode") this.updateCursor();
-    this.dirty = true;
-    if (this.provider !== "globe") this.scheduleMapRefresh();
+    if (this.provider === "globe") this.dirty = true;
+    else this.scheduleMapRefresh();
   }
 
   applyProvider() {
@@ -147,16 +279,19 @@ export class GlobeView {
     this.mapWrap.style.display = isGlobe ? "none" : "";
     this.hint.hidden = true;
     if (!isGlobe) {
+      this.cancelFrame();
       this.ensureMap();
       this.setTiles();
-      this.map.invalidateSize();
+      this.map.invalidateSize({ pan: false });
       this.scheduleMapRefresh();
       if (!this._mapPositioned) {
         this._mapPositioned = true;
         this.map.setView([store.globeFocus.lat, store.globeFocus.lon], store.globeFocus.street ? 16 : 5, { animate: false });
       }
     } else {
+      this.loadWorld();
       this.resize();
+      this.dirty = true;
     }
     this.updateCursor();
   }
@@ -185,7 +320,7 @@ export class GlobeView {
 
   updateCursor() {
     const placing = store.placingLocation;
-    this.canvas.style.cursor = placing ? "crosshair" : "grab";
+    this.setCursor(placing ? "crosshair" : "grab");
     if (this.mapEl) this.mapEl.style.cursor = placing ? "crosshair" : "";
     this.el.classList.toggle("placing", placing);
   }
@@ -207,42 +342,65 @@ export class GlobeView {
 
   // ---- orthographic globe -----------------------------------------------------------------------
 
-  makeProjection() {
-    const R = (Math.min(this.w, this.h) / 2) * 0.92 * this.k;
+  makeProjection(precision = 0.4) {
+    const R = (Math.min(this.w, this.h) * 0.5) * 0.92 * this.k;
     return d3
       .geoOrthographic()
-      .translate([this.w / 2, this.h / 2])
+      .translate([this.w * 0.5, this.h * 0.5])
       .scale(R)
       .clipAngle(90)
       .rotate([-this.center.lon, -this.center.lat, 0])
-      .precision(0.4);
+      .precision(precision);
   }
 
   flyGlobe(lat, lon, k = null) {
-    const from = { ...this.center, k: this.k };
+    const from = { lon: this.center.lon, lat: this.center.lat, k: this.k };
     let dLon = lon - from.lon;
     while (dLon > 180) dLon -= 360;
     while (dLon < -180) dLon += 360;
     this.anim = { from, to: { lon: from.lon + dLon, lat, k: k ?? this.k }, t0: performance.now(), ms: 700 };
+    this.scheduleFrame();
   }
 
   loop(now) {
-    if (this.active && this.provider === "globe") {
-      if (this.anim) {
-        const a = this.anim;
-        const t = clamp((now - a.t0) / a.ms, 0, 1);
-        const e = 1 - Math.pow(1 - t, 3);
-        this.center = { lon: a.from.lon + (a.to.lon - a.from.lon) * e, lat: a.from.lat + (a.to.lat - a.from.lat) * e };
-        this.k = a.from.k + (a.to.k - a.from.k) * e;
-        this.dirty = true;
-        if (t >= 1) this.anim = null;
-      }
-      if (this.dirty) {
-        this.dirty = false;
-        this.drawGlobe();
-      }
+    this._raf = 0;
+    if (!this.active || this.provider !== "globe") return;
+
+    if (this.anim) {
+      const a = this.anim;
+      const t = clamp((now - a.t0) / a.ms, 0, 1);
+      const omt = 1 - t;
+      const e = 1 - omt * omt * omt;
+      this.center.lon = a.from.lon + (a.to.lon - a.from.lon) * e;
+      this.center.lat = a.from.lat + (a.to.lat - a.from.lat) * e;
+      const nextK = a.from.k + (a.to.k - a.from.k) * e;
+      const kChanged = nextK !== this.k;
+      this.k = nextK;
+      this._dirty = true;
+      if (t >= 1) this.anim = null;
+      if (kChanged) store.notify("zoom");
     }
-    requestAnimationFrame((t) => this.loop(t));
+
+    if (this._dirty) {
+      this._dirty = false;
+      this.drawGlobe();
+    }
+
+    if (this.anim || this._dirty) {
+      this.scheduleFrame();
+    }
+  }
+
+  measureCached(ctx, font, text) {
+    const key = `${font}\0${text}`;
+    let w = this._textWidths.get(key);
+    if (w === undefined) {
+      if (this._textWidths.size > 4096) this._textWidths.clear();
+      ctx.font = font;
+      w = ctx.measureText(text).width;
+      this._textWidths.set(key, w);
+    }
+    return w;
   }
 
   drawGlobe() {
@@ -251,11 +409,10 @@ export class GlobeView {
     ctx.fillStyle = "#0b0d14";
     ctx.fillRect(0, 0, this.w, this.h);
 
-    const proj = this.makeProjection();
-    const path = d3.geoPath(proj, ctx);
+    const proj = this.makeProjection(0.4);
     const R = proj.scale();
-    const cx = this.w / 2;
-    const cy = this.h / 2;
+    const cx = this.w * 0.5;
+    const cy = this.h * 0.5;
 
     // atmosphere glow
     const glow = ctx.createRadialGradient(cx, cy, R * 0.96, cx, cy, R * 1.14);
@@ -263,135 +420,290 @@ export class GlobeView {
     glow.addColorStop(1, "rgba(64,217,224,0)");
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, R * 1.14, 0, Math.PI * 2);
+    ctx.arc(cx, cy, R * 1.14, 0, TAU);
     ctx.fill();
 
-    // ocean
+    // ocean (exact orthographic sphere circle)
     const ocean = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.4, R * 0.1, cx, cy, R);
     ocean.addColorStop(0, "#17324f");
     ocean.addColorStop(1, "#0b1a2e");
     ctx.fillStyle = ocean;
     ctx.beginPath();
-    path({ type: "Sphere" });
+    ctx.arc(cx, cy, R, 0, TAU);
     ctx.fill();
 
-    // graticule
-    ctx.beginPath();
-    path(d3.geoGraticule10());
-    ctx.strokeStyle = "rgba(120,180,220,0.14)";
-    ctx.lineWidth = 0.6;
-    ctx.stroke();
+    // graticule + land + borders (cached as Path2D when camera is unchanged; single-pass land projection)
+    const graticule = this.graticule || (this.graticule = d3.geoGraticule10());
+    const camKey = `${this.center.lon.toFixed(5)}|${this.center.lat.toFixed(5)}|${this.k.toFixed(5)}|${this.w}|${this.h}|${this.landMerged ? 1 : 0}`;
+    if (typeof Path2D === "function") {
+      if (this._camKey !== camKey) {
+        this._camKey = camKey;
+        const gratP = new Path2D();
+        d3.geoPath(proj, gratP)(graticule);
+        this._gratPath2D = gratP;
 
-    // land + borders
-    if (this.land) {
+        if (this.landMerged) {
+          // Country vertices in 110m Natural Earth are already ~1° apart; precision(0) skips redundant binary subdivision
+          proj.precision(0);
+          const landP = new Path2D();
+          d3.geoPath(proj, landP)(this.landMerged);
+          this._landPath2D = landP;
+
+          const bordP = new Path2D();
+          d3.geoPath(proj, bordP)(this.borders);
+          this._bordersPath2D = bordP;
+          proj.precision(0.4);
+        } else {
+          this._landPath2D = null;
+          this._bordersPath2D = null;
+        }
+      }
+
+      ctx.strokeStyle = "rgba(120,180,220,0.14)";
+      ctx.lineWidth = 0.6;
+      ctx.stroke(this._gratPath2D);
+
+      if (this._landPath2D) {
+        ctx.fillStyle = "#24473a";
+        ctx.fill(this._landPath2D);
+        ctx.strokeStyle = "rgba(190,230,210,0.52)";
+        ctx.lineWidth = 0.65;
+        ctx.stroke(this._bordersPath2D);
+        ctx.strokeStyle = "rgba(190,230,210,0.5)";
+        ctx.lineWidth = 0.8;
+        ctx.stroke(this._landPath2D);
+      }
+    } else {
+      const pathGen = d3.geoPath(proj, ctx);
       ctx.beginPath();
-      path(this.land);
-      ctx.fillStyle = "#24473a";
-      ctx.fill();
-      ctx.beginPath();
-      path(this.borders);
-      ctx.strokeStyle = "rgba(190,230,210,0.35)";
+      pathGen(graticule);
+      ctx.strokeStyle = "rgba(120,180,220,0.14)";
       ctx.lineWidth = 0.6;
       ctx.stroke();
-      ctx.beginPath();
-      path(this.land);
-      ctx.strokeStyle = "rgba(190,230,210,0.5)";
-      ctx.lineWidth = 0.8;
-      ctx.stroke();
+      if (this.landMerged) {
+        proj.precision(0);
+        ctx.beginPath();
+        pathGen(this.landMerged);
+        ctx.fillStyle = "#24473a";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(190,230,210,0.5)";
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.beginPath();
+        pathGen(this.borders);
+        ctx.strokeStyle = "rgba(190,230,210,0.52)";
+        ctx.lineWidth = 0.65;
+        ctx.stroke();
+        proj.precision(0.4);
+      }
     }
 
     // rim
     ctx.beginPath();
-    path({ type: "Sphere" });
+    ctx.arc(cx, cy, R, 0, TAU);
     ctx.strokeStyle = "rgba(160,210,255,0.45)";
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    // links (geodesic arcs)
-    const nodes = store.graph.nodes;
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    const locs = new Map(nodes.map((n) => [n.id, store.resolvedLocation(n)]));
+    // links (cached Path2D base geodesic arcs + O(degree) focused highlight overlay)
+    const resolved = store.resolvedEdges();
+    const eCount = resolved.length;
     const focus = store.hoveredId ?? store.selectedId;
-    for (const e of store.graph.edges) {
-      const sn = byId.get(e.sourceId);
-      const tn = byId.get(e.targetId);
-      const a = locs.get(e.sourceId);
-      const b = locs.get(e.targetId);
-      if (!a || !b || !sn || !tn) continue;
-      const focused = focus === e.sourceId || focus === e.targetId;
-      const bothMatch = store.matchesFilter(sn) && store.matchesFilter(tn);
-      ctx.beginPath();
-      path({ type: "LineString", coordinates: [[a.longitude, a.latitude], [b.longitude, b.latitude]] });
-      ctx.strokeStyle = focused
-        ? "rgba(64,217,224,0.95)"
-        : bothMatch
-          ? "rgba(64,217,224,0.4)"
-          : "rgba(64,217,224,0.1)";
-      ctx.lineWidth = focused ? 2.2 : 1.3;
-      ctx.stroke();
+    const hasFilter = store.hasActiveFilter;
+
+    if (eCount) {
+      const coords = SHARED_ARC.coordinates;
+      const isMoving = !!(this.drag?.moved || this.anim);
+      const linkPrec = isMoving && eCount > 150 ? 2.0 : 0.4;
+
+      if (typeof Path2D === "function") {
+        const arcsKey = `${camKey}|${linkPrec}|${store._dataVersion}|${store.onlyGeotagged ? 1 : 0}|${store.typeFilter || ""}|${store.searchText}`;
+        if (this._arcsKey !== arcsKey) {
+          this._arcsKey = arcsKey;
+          proj.precision(linkPrec);
+          const matchP = new Path2D();
+          const matchGen = d3.geoPath(proj, matchP);
+          let hasMatch = false;
+          let dimP = null;
+          let dimGen = null;
+
+          for (let i = 0; i < eCount; i++) {
+            const r = resolved[i];
+            const sn = r.source;
+            const tn = r.target;
+            const a = store.resolvedLocation(sn);
+            const b = store.resolvedLocation(tn);
+            coords[0][0] = a.longitude;
+            coords[0][1] = a.latitude;
+            coords[1][0] = b.longitude;
+            coords[1][1] = b.latitude;
+            if (!hasFilter || (store.matchesFilter(sn) && store.matchesFilter(tn))) {
+              matchGen(SHARED_ARC);
+              hasMatch = true;
+            } else {
+              if (!dimP) {
+                dimP = new Path2D();
+                dimGen = d3.geoPath(proj, dimP);
+              }
+              dimGen(SHARED_ARC);
+            }
+          }
+          this._matchArcsPath2D = hasMatch ? matchP : null;
+          this._dimArcsPath2D = dimP;
+          proj.precision(0.4);
+        }
+
+        if (this._dimArcsPath2D) {
+          ctx.strokeStyle = "rgba(64,217,224,0.1)";
+          ctx.lineWidth = 1.3;
+          ctx.stroke(this._dimArcsPath2D);
+        }
+        if (this._matchArcsPath2D) {
+          ctx.strokeStyle = "rgba(64,217,224,0.4)";
+          ctx.lineWidth = 1.3;
+          ctx.stroke(this._matchArcsPath2D);
+        }
+        if (focus) {
+          const focusEdges = store.connectedEdges(focus);
+          if (focusEdges.length) {
+            const path = d3.geoPath(proj, ctx);
+            ctx.beginPath();
+            let drewFocus = false;
+            for (let i = 0; i < focusEdges.length; i++) {
+              const fe = focusEdges[i];
+              const sn = store.node(fe.sourceId);
+              const tn = store.node(fe.targetId);
+              if (!sn || !tn) continue;
+              const a = store.resolvedLocation(sn);
+              const b = store.resolvedLocation(tn);
+              coords[0][0] = a.longitude;
+              coords[0][1] = a.latitude;
+              coords[1][0] = b.longitude;
+              coords[1][1] = b.latitude;
+              path(SHARED_ARC);
+              drewFocus = true;
+            }
+            if (drewFocus) {
+              ctx.strokeStyle = "rgba(64,217,224,0.95)";
+              ctx.lineWidth = 2.2;
+              ctx.stroke();
+            }
+          }
+        }
+      } else {
+        proj.precision(linkPrec);
+        const path = d3.geoPath(proj, ctx);
+        ctx.beginPath();
+        for (let i = 0; i < eCount; i++) {
+          const r = resolved[i];
+          const a = store.resolvedLocation(r.source);
+          const b = store.resolvedLocation(r.target);
+          coords[0][0] = a.longitude;
+          coords[0][1] = a.latitude;
+          coords[1][0] = b.longitude;
+          coords[1][1] = b.latitude;
+          path(SHARED_ARC);
+        }
+        ctx.strokeStyle = "rgba(64,217,224,0.4)";
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+        proj.precision(0.4);
+      }
     }
 
-    // pins
-    this.pins = [];
-    const center = [this.center.lon, this.center.lat];
-    const labelAll = nodes.length <= 14 || this.k > 1.8;
-    const ordered = [...nodes].sort((a, b) => (a.id === store.selectedId) - (b.id === store.selectedId));
-    for (const n of ordered) {
-      const loc = locs.get(n.id);
-      if (d3.geoDistance(center, [loc.longitude, loc.latitude]) > Math.PI / 2 - 0.02) continue;
-      const pt = proj([loc.longitude, loc.latitude]);
-      if (!pt) continue;
-      const info = typeInfo(n.type);
-      const sel = n.id === store.selectedId;
-      const hov = n.id === this.hoverId;
-      const dimmed = !store.matchesFilter(n);
-      const r = sel ? 8.5 : hov ? 8 : 6.5;
-      this.pins.push({ id: n.id, x: pt[0], y: pt[1], r: r + 4 });
+    // pins (single pass without array sort, fast spherical dot-product horizon cull)
+    const nodes = store.graph.nodes;
+    const nCount = nodes.length;
+    this.pins.length = 0;
+    const cLon = this.center.lon;
+    const cLatRad = this.center.lat * RAD;
+    const sinLat0 = Math.sin(cLatRad);
+    const cosLat0 = Math.cos(cLatRad);
+    const labelAll = nCount <= 14 || this.k > 1.8;
+    const selId = store.selectedId;
+    let selNode = null;
 
-      ctx.save();
-      ctx.globalAlpha = dimmed ? 0.24 : 1;
-      if (sel) {
-        ctx.shadowColor = hexA(info.color, 0.9);
-        ctx.shadowBlur = 14;
+    for (let i = 0; i < nCount; i++) {
+      const n = nodes[i];
+      if (n.id === selId) {
+        selNode = n;
+        continue;
       }
-      ctx.beginPath();
-      ctx.arc(pt[0], pt[1], r, 0, Math.PI * 2);
-      ctx.fillStyle = loc.isExact ? info.color : hexA(info.color, 0.35);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.lineWidth = sel ? 2.4 : 1.6;
-      ctx.strokeStyle = sel ? "#fff" : "rgba(255,255,255,0.85)";
-      if (!loc.isExact) ctx.setLineDash([2.5, 2.5]);
-      ctx.beginPath();
-      ctx.arc(pt[0], pt[1], r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      if (labelAll || sel || hov || n.type === "Base Target") {
-        const text = n.label.length > 32 ? `${n.label.slice(0, 31)}…` : n.label;
-        ctx.font = `${sel ? 600 : 500} 11px "Segoe UI", system-ui, sans-serif`;
-        const tw = ctx.measureText(text).width;
-        ctx.fillStyle = `rgba(0,0,0,${sel || hov ? 0.82 : 0.55})`;
-        const bx = pt[0] - tw / 2 - 5;
-        const by = pt[1] - r - 21;
-        ctx.beginPath();
-        ctx.roundRect(bx, by, tw + 10, 17, 5);
-        ctx.fill();
-        ctx.fillStyle = "#fff";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(text, pt[0], by + 9);
-      }
-      ctx.restore();
+      this.drawPin(ctx, proj, n, cLon, sinLat0, cosLat0, labelAll, false);
+    }
+    if (selNode) {
+      this.drawPin(ctx, proj, selNode, cLon, sinLat0, cosLat0, labelAll, true);
     }
 
     this._proj = proj;
   }
 
+  drawPin(ctx, proj, n, cLon, sinLat0, cosLat0, labelAll, sel) {
+    const loc = store.resolvedLocation(n);
+    const latRad = loc.latitude * RAD;
+    const cosDist = sinLat0 * Math.sin(latRad) + cosLat0 * Math.cos(latRad) * Math.cos((loc.longitude - cLon) * RAD);
+    if (cosDist < SIN_HORIZON_CLIP) return;
+
+    const pt = proj([loc.longitude, loc.latitude]);
+    if (!pt) return;
+    const px = pt[0];
+    const py = pt[1];
+    const info = typeInfo(n.type);
+    const hov = n.id === this.hoverId;
+    const dimmed = !store.matchesFilter(n);
+    const r = sel ? 8.5 : hov ? 8 : 6.5;
+    this.pins.push({ id: n.id, x: px, y: py, r: r + 4 });
+
+    ctx.save();
+    if (dimmed) ctx.globalAlpha = 0.24;
+    if (sel) {
+      ctx.shadowColor = hexA(info.color, 0.9);
+      ctx.shadowBlur = 14;
+    }
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, TAU);
+    ctx.fillStyle = loc.isExact ? info.color : hexA(info.color, 0.35);
+    ctx.fill();
+    if (sel) ctx.shadowBlur = 0;
+    ctx.lineWidth = sel ? 2.4 : 1.6;
+    ctx.strokeStyle = sel ? "#fff" : "rgba(255,255,255,0.85)";
+    if (!loc.isExact) ctx.setLineDash([2.5, 2.5]);
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, TAU);
+    ctx.stroke();
+    if (!loc.isExact) ctx.setLineDash([]);
+
+    if (labelAll || sel || hov || n.type === "Base Target") {
+      const text = n.label.length > 32 ? `${n.label.slice(0, 31)}…` : n.label;
+      const font = `${sel ? 600 : 500} 11px "Segoe UI", system-ui, sans-serif`;
+      const tw = this.measureCached(ctx, font, text);
+      ctx.fillStyle = sel || hov ? "rgba(0,0,0,0.82)" : "rgba(0,0,0,0.55)";
+      const bx = px - tw * 0.5 - 5;
+      const by = py - r - 21;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw + 10, 17, 5);
+      ctx.fill();
+      ctx.font = font;
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, px, by + 9);
+    }
+    ctx.restore();
+  }
+
   bindGlobe() {
     const c = this.canvas;
+    window.addEventListener(
+      "scroll",
+      () => {
+        this._rectValid = false;
+      },
+      { passive: true },
+    );
     c.addEventListener("pointerdown", (e) => {
       if (e.button === 2) return;
+      this.refreshRect();
       c.setPointerCapture(e.pointerId);
       this.anim = null;
       const p = this.pos(e);
@@ -407,18 +719,27 @@ export class GlobeView {
           store.hoveredId = id;
           this.dirty = true;
         }
-        c.style.cursor = store.placingLocation ? "crosshair" : hit ? "pointer" : "grab";
+        this.setCursor(store.placingLocation ? "crosshair" : hit ? "pointer" : "grab");
         return;
       }
       const d = this.drag;
-      if (!d.moved && Math.hypot(p.x - d.start.x, p.y - d.start.y) < 4) return;
+      const dx0 = p.x - d.start.x;
+      const dy0 = p.y - d.start.y;
+      if (!d.moved && dx0 * dx0 + dy0 * dy0 < 16) return;
       d.moved = true;
       const sens = 0.28 / this.k;
       this.center.lon -= (p.x - d.last.x) * sens;
       this.center.lat = clamp(this.center.lat + (p.y - d.last.y) * sens, -85, 85);
       d.last = p;
-      c.style.cursor = "grabbing";
+      this.setCursor("grabbing");
       this.dirty = true;
+    });
+    c.addEventListener("pointerleave", () => {
+      if (!this.drag && this.hoverId) {
+        this.hoverId = null;
+        store.hoveredId = null;
+        this.dirty = true;
+      }
     });
     c.addEventListener("pointerup", (e) => {
       const d = this.drag;
@@ -428,7 +749,12 @@ export class GlobeView {
       } catch {
         /* released */
       }
-      if (!d || d.moved) return;
+      this.setCursor(store.placingLocation ? "crosshair" : "grab");
+      if (!d) return;
+      if (d.moved) {
+        this.dirty = true;
+        return;
+      }
       const p = this.pos(e);
       if (store.placingLocation) return this.placeAt(p);
       const hit = this.pinAt(p);
@@ -446,7 +772,9 @@ export class GlobeView {
       "wheel",
       (e) => {
         e.preventDefault();
-        this.k = clamp(this.k * Math.exp(-e.deltaY * 0.0015), 0.55, 14);
+        const nextK = clamp(this.k * Math.exp(-e.deltaY * 0.0015), 0.55, 14);
+        if (nextK === this.k) return;
+        this.k = nextK;
         this.dirty = true;
         store.notify("zoom");
       },
@@ -454,6 +782,7 @@ export class GlobeView {
     );
     c.addEventListener("contextmenu", (e) => {
       e.preventDefault();
+      this.refreshRect();
       const hit = this.pinAt(this.pos(e));
       if (!hit) return;
       store.select(hit.id);
@@ -461,15 +790,24 @@ export class GlobeView {
     });
   }
 
-  pos(e) {
+  refreshRect() {
     const r = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - r.left, y: e.clientY - r.top };
+    this._rectLeft = r.left;
+    this._rectTop = r.top;
+    this._rectValid = true;
+  }
+
+  pos(e) {
+    if (!this._rectValid) this.refreshRect();
+    return { x: e.clientX - this._rectLeft, y: e.clientY - this._rectTop };
   }
 
   pinAt(p) {
     for (let i = this.pins.length - 1; i >= 0; i--) {
       const pin = this.pins[i];
-      if (Math.hypot(p.x - pin.x, p.y - pin.y) <= pin.r) return pin;
+      const dx = p.x - pin.x;
+      const dy = p.y - pin.y;
+      if (dx * dx + dy * dy <= pin.r * pin.r) return pin;
     }
     return null;
   }
@@ -480,7 +818,7 @@ export class GlobeView {
     const ll = proj.invert([p.x, p.y]);
     if (!ll || Number.isNaN(ll[0]) || Number.isNaN(ll[1])) return;
     // reject clicks outside the sphere
-    const dist = Math.hypot(p.x - this.w / 2, p.y - this.h / 2);
+    const dist = Math.hypot(p.x - this.w * 0.5, p.y - this.h * 0.5);
     if (dist > proj.scale()) return;
     this.commitPlacement(ll[1], ll[0]);
   }
@@ -492,11 +830,18 @@ export class GlobeView {
     store.notify("view");
   }
 
-  // ---- Leaflet maps -----------------------------------------------------------------------------
+  // ---- Leaflet maps (in-place layer diffing) ----------------------------------------------------
 
   ensureMap() {
     if (this.map) return;
-    this.map = L.map(this.mapEl, { zoomControl: false, worldCopyJump: true, minZoom: 2, maxZoom: 19, zoomSnap: 1 });
+    this.map = L.map(this.mapEl, {
+      zoomControl: false,
+      worldCopyJump: true,
+      minZoom: 2,
+      maxZoom: 19,
+      zoomSnap: 1,
+      preferCanvas: true,
+    });
     this.map.on("click", (e) => {
       if (store.placingLocation) {
         this.commitPlacement(e.latlng.lat, ((e.latlng.lng + 540) % 360) - 180);
@@ -506,8 +851,8 @@ export class GlobeView {
     });
     this.map.on("zoomend", () => store.notify("zoom"));
     this.map.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
-    this.markerLayer = L.layerGroup().addTo(this.map);
     this.lineLayer = L.layerGroup().addTo(this.map);
+    this.markerLayer = L.layerGroup().addTo(this.map);
   }
 
   setTiles() {
@@ -550,66 +895,147 @@ export class GlobeView {
 
   refreshMap() {
     if (!this.map || this.provider === "globe") return;
-    this.markerLayer.clearLayers();
-    this.lineLayer.clearLayers();
+
     const nodes = store.graph.nodes;
-    const byId = new Map(nodes.map((n) => [n.id, n]));
-    const locs = new Map(nodes.map((n) => [n.id, store.resolvedLocation(n)]));
+    const resolved = store.resolvedEdges();
     const focus = store.selectedId;
 
-    for (const e of store.graph.edges) {
-      const sn = byId.get(e.sourceId);
-      const tn = byId.get(e.targetId);
-      const a = locs.get(e.sourceId);
-      const b = locs.get(e.targetId);
-      if (!a || !b || !sn || !tn) continue;
-      const focused = focus === e.sourceId || focus === e.targetId;
-      const bothMatch = store.matchesFilter(sn) && store.matchesFilter(tn);
-      L.polyline(greatCircle(a.latitude, a.longitude, b.latitude, b.longitude), {
-        color: "#40d9e0",
-        weight: focused ? 3 : 1.8,
-        opacity: focused ? 0.95 : bothMatch ? 0.5 : 0.14,
-        interactive: false,
-      }).addTo(this.lineLayer);
+    // 1. Diff & update polylines in place
+    const liveEdges = new Set();
+    for (let i = 0; i < resolved.length; i++) {
+      const r = resolved[i];
+      const eid = r.edge.id;
+      liveEdges.add(eid);
+      const a = store.resolvedLocation(r.source);
+      const b = store.resolvedLocation(r.target);
+      const arcKey = `${a.latitude},${a.longitude},${b.latitude},${b.longitude}`;
+      const focused = focus === r.source.id || focus === r.target.id;
+      const bothMatch = store.matchesFilter(r.source) && store.matchesFilter(r.target);
+      const weight = focused ? 3 : 1.8;
+      const opacity = focused ? 0.95 : bothMatch ? 0.5 : 0.14;
+
+      const existing = this._lineEntries.get(eid);
+      if (existing) {
+        if (existing.arcKey !== arcKey) {
+          existing.line.setLatLngs(greatCircle(a.latitude, a.longitude, b.latitude, b.longitude));
+          existing.arcKey = arcKey;
+        }
+        if (existing.weight !== weight || existing.opacity !== opacity) {
+          existing.line.setStyle({ weight, opacity });
+          existing.weight = weight;
+          existing.opacity = opacity;
+        }
+      } else {
+        const line = L.polyline(greatCircle(a.latitude, a.longitude, b.latitude, b.longitude), {
+          color: "#40d9e0",
+          weight,
+          opacity,
+          interactive: false,
+        }).addTo(this.lineLayer);
+        this._lineEntries.set(eid, { line, arcKey, weight, opacity });
+      }
+    }
+    for (const [eid, entry] of this._lineEntries) {
+      if (!liveEdges.has(eid)) {
+        this.lineLayer.removeLayer(entry.line);
+        this._lineEntries.delete(eid);
+      }
     }
 
-    for (const n of nodes) {
-      const loc = locs.get(n.id);
+    // 2. Diff & update DOM markers in place
+    const liveNodes = new Set();
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const nid = n.id;
+      liveNodes.add(nid);
+      const loc = store.resolvedLocation(n);
       const info = typeInfo(n.type);
-      const sel = n.id === store.selectedId;
+      const sel = nid === focus;
       const dim = !store.matchesFilter(n);
-      const icon = L.divIcon({
-        className: "",
-        iconSize: [30, 30],
-        iconAnchor: [15, 15],
-        html: `<div class="map-pin${sel ? " sel" : ""}${loc.isExact ? "" : " est"}${dim ? " dim" : ""}" style="--c:${info.color}">${svg(info.icon, 15, "#fff", 2.1)}</div>`,
-      });
-      const m = L.marker([loc.latitude, loc.longitude], { icon, zIndexOffset: sel ? 1000 : 0, keyboard: false });
-      // Leaflet renders tooltip strings as HTML.
-      m.bindTooltip(esc(`${n.label}${loc.locationLabel ? ` — ${loc.locationLabel}` : ""}`), {
-        direction: "top",
-        offset: [0, -14],
-        permanent: sel,
-        className: "map-tip",
-      });
-      m.on("click", (ev) => {
-        L.DomEvent.stopPropagation(ev);
-        if (store.placingLocation) {
-          this.commitPlacement(ev.latlng.lat, ((ev.latlng.lng + 540) % 360) - 180);
-          return;
+      const pinClass = `map-pin${sel ? " sel" : ""}${loc.isExact ? "" : " est"}${dim ? " dim" : ""}`;
+      const iconKey = `${info.icon}|${info.color}`;
+      const tipHtml = esc(`${n.label}${loc.locationLabel ? ` — ${loc.locationLabel}` : ""}`);
+
+      const existing = this._markerEntries.get(nid);
+      if (existing) {
+        if (existing.lat !== loc.latitude || existing.lon !== loc.longitude) {
+          existing.marker.setLatLng([loc.latitude, loc.longitude]);
+          existing.lat = loc.latitude;
+          existing.lon = loc.longitude;
         }
-        if (store.connectingFromId) {
-          if (store.connectingFromId !== n.id) store.toggleConnection(store.connectingFromId, n.id, "linked");
-          store.connectingFromId = null;
+        if (existing.iconKey !== iconKey) {
+          existing.marker.setIcon(makePinIcon(pinClass, info));
+          existing.iconKey = iconKey;
+          existing.pinClass = pinClass;
+        } else if (existing.pinClass !== pinClass) {
+          const pinEl = existing.marker.getElement()?.firstElementChild;
+          if (pinEl) pinEl.className = pinClass;
+          else existing.marker.setIcon(makePinIcon(pinClass, info));
+          existing.pinClass = pinClass;
         }
-        store.select(n.id);
-      });
-      m.on("contextmenu", (ev) => {
-        L.DomEvent.preventDefault(ev);
-        store.select(n.id);
-        showMenu(ev.originalEvent.clientX, ev.originalEvent.clientY, nodeMenu(store.node(n.id)));
-      });
-      m.addTo(this.markerLayer);
+        if (existing.sel !== sel) {
+          existing.marker.setZIndexOffset(sel ? 1000 : 0);
+          existing.marker.unbindTooltip();
+          existing.marker.bindTooltip(tipHtml, {
+            direction: "top",
+            offset: [0, -14],
+            permanent: sel,
+            className: "map-tip",
+          });
+          existing.sel = sel;
+          existing.tipHtml = tipHtml;
+        } else if (existing.tipHtml !== tipHtml) {
+          existing.marker.setTooltipContent(tipHtml);
+          existing.tipHtml = tipHtml;
+        }
+      } else {
+        const m = L.marker([loc.latitude, loc.longitude], {
+          icon: makePinIcon(pinClass, info),
+          zIndexOffset: sel ? 1000 : 0,
+          keyboard: false,
+        });
+        // Leaflet renders tooltip strings as HTML.
+        m.bindTooltip(tipHtml, {
+          direction: "top",
+          offset: [0, -14],
+          permanent: sel,
+          className: "map-tip",
+        });
+        m.on("click", (ev) => {
+          L.DomEvent.stopPropagation(ev);
+          if (store.placingLocation) {
+            this.commitPlacement(ev.latlng.lat, ((ev.latlng.lng + 540) % 360) - 180);
+            return;
+          }
+          if (store.connectingFromId) {
+            if (store.connectingFromId !== nid) store.toggleConnection(store.connectingFromId, nid, "linked");
+            store.connectingFromId = null;
+          }
+          store.select(nid);
+        });
+        m.on("contextmenu", (ev) => {
+          L.DomEvent.preventDefault(ev);
+          store.select(nid);
+          const cur = store.node(nid);
+          if (cur) showMenu(ev.originalEvent.clientX, ev.originalEvent.clientY, nodeMenu(cur));
+        });
+        m.addTo(this.markerLayer);
+        this._markerEntries.set(nid, {
+          marker: m,
+          lat: loc.latitude,
+          lon: loc.longitude,
+          iconKey,
+          pinClass,
+          tipHtml,
+          sel,
+        });
+      }
+    }
+    for (const [nid, entry] of this._markerEntries) {
+      if (!liveNodes.has(nid)) {
+        this.markerLayer.removeLayer(entry.marker);
+        this._markerEntries.delete(nid);
+      }
     }
   }
 }

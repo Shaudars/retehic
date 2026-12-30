@@ -17,9 +17,60 @@ import {
 const ZOOM_MIN = 0.35;
 const ZOOM_MAX = 2.75;
 
+const EMPTY_ARRAY = Object.freeze([]);
+const EMPTY_SET = Object.freeze(new Set());
+const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
 class Store {
   constructor() {
     this.listeners = new Set();
+
+    // Derived-data cache state (initialised before first graph ops)
+    this._structDirty = true;
+    this._typePropsDirty = true;
+    this._structGraphRef = null;
+    this._structNodesRef = null;
+    this._structEdgesRef = null;
+    this._structNodesLen = -1;
+    this._structEdgesLen = -1;
+    this._dataVersion = 1;
+
+    this._nodeById = new Map();
+    this._nodeIndexById = new Map();
+    this._edgesByNodeId = new Map();
+    this._neighborsByNodeId = new Map();
+    this._edgeById = new Map();
+    this._resolvedEdges = [];
+    this._groups = [];
+    this._folders = [];
+
+    // Pre-resolved physics typed buffers (reused across frames, zero per-frame allocations)
+    this._physEdgeCount = 0;
+    this._physEdgeSrc = new Int32Array(32);
+    this._physEdgeTgt = new Int32Array(32);
+    this._physEdgeRest = new Float64Array(32);
+    this._physCap = 32;
+    this._physPx = new Float64Array(32);
+    this._physPy = new Float64Array(32);
+    this._physFx = new Float64Array(32);
+    this._physFy = new Float64Array(32);
+    this.physicsSettled = false;
+
+    // Geolocation & search/filter caches
+    this._geoVersion = -1;
+    this._geoByNode = new WeakMap();
+    this._explicitGeoByNode = new WeakMap();
+    this._geotaggedCount = -1;
+
+    this._searchBlobVersion = -1;
+    this._searchBlobByNode = new WeakMap();
+    this._cachedRawSearch = "";
+    this._cachedNormQuery = "";
+    this._filterCacheVer = -1;
+    this._filterCachedGeo = false;
+    this._filterCachedType = null;
+    this._filterCachedQuery = "";
+    this._filterMatchByNode = new WeakMap();
 
     this.graph = sampleGraph();
     this.selectedId = this.graph.nodes.find((n) => n.type === T.base)?.id ?? null;
@@ -49,6 +100,189 @@ class Store {
     this.resetGlobeCamera(false);
   }
 
+  // ---- cache management ----------------------------------------------------------------
+
+  invalidateStructure() {
+    this._structDirty = true;
+    this._typePropsDirty = true;
+    this._dataVersion++;
+    this.physicsSettled = false;
+  }
+
+  invalidateProps() {
+    this._typePropsDirty = true;
+    this._dataVersion++;
+  }
+
+  _ensureStructure() {
+    const g = this.graph;
+    const nodes = g.nodes;
+    const edges = g.edges;
+    const structChanged =
+      this._structDirty ||
+      this._structGraphRef !== g ||
+      this._structNodesRef !== nodes ||
+      this._structEdgesRef !== edges ||
+      this._structNodesLen !== nodes.length ||
+      this._structEdgesLen !== edges.length;
+
+    if (!structChanged && !this._typePropsDirty) return;
+
+    if (structChanged) {
+      this._structDirty = false;
+      this._typePropsDirty = false;
+      this._structGraphRef = g;
+      this._structNodesRef = nodes;
+      this._structEdgesRef = edges;
+      this._structNodesLen = nodes.length;
+      this._structEdgesLen = edges.length;
+      this._dataVersion++;
+
+      const nodeById = this._nodeById;
+      const nodeIndexById = this._nodeIndexById;
+      const edgesByNodeId = this._edgesByNodeId;
+      const neighborsByNodeId = this._neighborsByNodeId;
+      const edgeById = this._edgeById;
+      nodeById.clear();
+      nodeIndexById.clear();
+      edgesByNodeId.clear();
+      neighborsByNodeId.clear();
+      edgeById.clear();
+
+      const groups = [];
+      const folders = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        nodeById.set(n.id, n);
+        nodeIndexById.set(n.id, i);
+        if (n.type === T.group) groups.push(n);
+        else if (n.type === T.folder) folders.push(n);
+      }
+      this._groups = groups;
+      this._folders = folders;
+
+      const eLen = edges.length;
+      if (eLen > this._physEdgeSrc.length) {
+        let cap = this._physEdgeSrc.length || 32;
+        while (cap < eLen) cap <<= 1;
+        this._physEdgeSrc = new Int32Array(cap);
+        this._physEdgeTgt = new Int32Array(cap);
+        this._physEdgeRest = new Float64Array(cap);
+      }
+
+      const resolved = [];
+      let validCount = 0;
+      const srcArr = this._physEdgeSrc;
+      const tgtArr = this._physEdgeTgt;
+      const restArr = this._physEdgeRest;
+
+      for (let k = 0; k < eLen; k++) {
+        const e = edges[k];
+        edgeById.set(e.id, e);
+        const si = nodeIndexById.get(e.sourceId);
+        const ti = nodeIndexById.get(e.targetId);
+        let listS = edgesByNodeId.get(e.sourceId);
+        if (!listS) {
+          listS = [];
+          edgesByNodeId.set(e.sourceId, listS);
+        }
+        listS.push(e);
+        if (e.targetId !== e.sourceId) {
+          let listT = edgesByNodeId.get(e.targetId);
+          if (!listT) {
+            listT = [];
+            edgesByNodeId.set(e.targetId, listT);
+          }
+          listT.push(e);
+        }
+
+        if (si === undefined || ti === undefined) continue;
+
+        let nbS = neighborsByNodeId.get(e.sourceId);
+        if (!nbS) {
+          nbS = new Set();
+          neighborsByNodeId.set(e.sourceId, nbS);
+        }
+        nbS.add(e.targetId);
+
+        let nbT = neighborsByNodeId.get(e.targetId);
+        if (!nbT) {
+          nbT = new Set();
+          neighborsByNodeId.set(e.targetId, nbT);
+        }
+        nbT.add(e.sourceId);
+
+        const sn = nodes[si];
+        const tn = nodes[ti];
+        srcArr[validCount] = si;
+        tgtArr[validCount] = ti;
+        restArr[validCount] = sn.type === T.base || tn.type === T.base ? 175 : 140;
+        validCount++;
+        resolved.push({ edge: e, source: sn, target: tn, srcIdx: si, tgtIdx: ti });
+      }
+      this._physEdgeCount = validCount;
+      this._resolvedEdges = resolved;
+      return;
+    }
+
+    // Only node properties (potentially type) changed without structural array change
+    this._typePropsDirty = false;
+    const groups = [];
+    const folders = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n.type === T.group) groups.push(n);
+      else if (n.type === T.folder) folders.push(n);
+    }
+    this._groups = groups;
+    this._folders = folders;
+
+    const srcArr = this._physEdgeSrc;
+    const tgtArr = this._physEdgeTgt;
+    const restArr = this._physEdgeRest;
+    for (let k = 0; k < this._physEdgeCount; k++) {
+      const sn = nodes[srcArr[k]];
+      const tn = nodes[tgtArr[k]];
+      restArr[k] = sn.type === T.base || tn.type === T.base ? 175 : 140;
+    }
+  }
+
+  _ensureGeoCache() {
+    this._ensureStructure();
+    if (this._geoVersion !== this._dataVersion) {
+      this._geoVersion = this._dataVersion;
+      this._geoByNode = new WeakMap();
+      this._explicitGeoByNode = new WeakMap();
+      this._geotaggedCount = -1;
+    }
+  }
+
+  _nodeSearchBlob(node) {
+    if (this._searchBlobVersion !== this._dataVersion) {
+      this._searchBlobVersion = this._dataVersion;
+      this._searchBlobByNode = new WeakMap();
+    }
+    let blob = this._searchBlobByNode.get(node);
+    if (blob !== undefined) return blob;
+
+    let parts = `${node.label}\0${node.subtitle}\0${node.locationName}\0${node.notes}\0${node.type}`;
+    const meta = node.metadata;
+    for (let i = 0; i < meta.length; i++) {
+      parts += `\0${meta[i].key}\0${meta[i].value}`;
+    }
+    const pics = node.pictures;
+    for (let i = 0; i < pics.length; i++) {
+      parts += `\0${pics[i].title}`;
+    }
+    const grouped = node.groupedNodes;
+    for (let i = 0; i < grouped.length; i++) {
+      parts += `\0${grouped[i].label}\0${grouped[i].subtitle}`;
+    }
+    blob = parts.toLowerCase();
+    this._searchBlobByNode.set(node, blob);
+    return blob;
+  }
+
   // ---- events --------------------------------------------------------------------------
 
   on(fn) {
@@ -57,6 +291,14 @@ class Store {
   }
 
   notify(reason = "structure") {
+    if (reason === "structure") {
+      this.invalidateStructure();
+    } else if (reason === "props") {
+      this.invalidateProps();
+      this.physicsSettled = false;
+    } else if (reason === "mode" || reason === "view") {
+      if (this.physics) this.physicsSettled = false;
+    }
     for (const fn of this.listeners) fn(reason);
   }
 
@@ -67,16 +309,39 @@ class Store {
   }
 
   node(id) {
-    return this.graph.nodes.find((n) => n.id === id) || null;
+    if (!id) return null;
+    this._ensureStructure();
+    return this._nodeById.get(id) || null;
   }
 
   select(id) {
+    if (this.selectedId === id) return;
     this.selectedId = id;
     this.notify("select");
   }
 
   connectedEdges(id) {
-    return this.graph.edges.filter((e) => e.sourceId === id || e.targetId === id);
+    if (!id) return EMPTY_ARRAY;
+    this._ensureStructure();
+    return this._edgesByNodeId.get(id) || EMPTY_ARRAY;
+  }
+
+  degree(id) {
+    if (!id) return 0;
+    this._ensureStructure();
+    const list = this._edgesByNodeId.get(id);
+    return list ? list.length : 0;
+  }
+
+  neighborSet(id) {
+    if (!id) return EMPTY_SET;
+    this._ensureStructure();
+    return this._neighborsByNodeId.get(id) || EMPTY_SET;
+  }
+
+  resolvedEdges() {
+    this._ensureStructure();
+    return this._resolvedEdges;
   }
 
   otherNode(edge, fromId) {
@@ -84,53 +349,122 @@ class Store {
   }
 
   areNeighbours(a, b) {
-    return this.graph.edges.some(
-      (e) => (e.sourceId === a && e.targetId === b) || (e.sourceId === b && e.targetId === a),
-    );
+    if (!a || !b) return false;
+    this._ensureStructure();
+    const set = this._neighborsByNodeId.get(a);
+    return set ? set.has(b) : false;
   }
 
   get availableGroups() {
-    return this.graph.nodes.filter((n) => n.type === T.group);
+    this._ensureStructure();
+    return this._groups;
   }
 
   get availableFolders() {
-    return this.graph.nodes.filter((n) => n.type === T.folder);
+    this._ensureStructure();
+    return this._folders;
+  }
+
+  hasExplicitCoords(node) {
+    this._ensureGeoCache();
+    let v = this._explicitGeoByNode.get(node);
+    if (v === undefined) {
+      v = hasExplicitCoordinates(node);
+      this._explicitGeoByNode.set(node, v);
+    }
+    return v;
   }
 
   get geotaggedCount() {
-    return this.graph.nodes.filter(hasExplicitCoordinates).length;
+    this._ensureGeoCache();
+    if (this._geotaggedCount < 0) {
+      let c = 0;
+      const nodes = this.graph.nodes;
+      for (let i = 0; i < nodes.length; i++) {
+        if (this.hasExplicitCoords(nodes[i])) c++;
+      }
+      this._geotaggedCount = c;
+    }
+    return this._geotaggedCount;
   }
 
   // ---- directory filtering ---------------------------------------------------------------
 
-  matchesFilter(node) {
-    if (this.onlyGeotagged && !hasExplicitCoordinates(node)) return false;
-    if (this.typeFilter && node.type !== this.typeFilter) return false;
-    const q = this.searchText.trim().toLowerCase();
-    if (!q) return true;
-    const has = (s) => String(s).toLowerCase().includes(q);
-    if (has(node.label) || has(node.subtitle) || has(node.locationName) || has(node.notes) || has(node.type)) {
-      return true;
+  _normalizedQuery() {
+    if (this._cachedRawSearch !== this.searchText) {
+      this._cachedRawSearch = this.searchText;
+      this._cachedNormQuery = this.searchText.trim().toLowerCase();
     }
-    if (node.metadata.some((m) => has(m.key) || has(m.value))) return true;
-    if (node.pictures.some((p) => has(p.title))) return true;
-    if (node.groupedNodes.some((g) => has(g.label) || has(g.subtitle))) return true;
-    return false;
+    return this._cachedNormQuery;
+  }
+
+  get hasActiveFilter() {
+    return !!(this.onlyGeotagged || this.typeFilter || this._normalizedQuery());
+  }
+
+  matchesFilter(node) {
+    const q = this._normalizedQuery();
+    const onlyGeo = this.onlyGeotagged;
+    const tf = this.typeFilter;
+    if (!onlyGeo && !tf && !q) return true;
+
+    if (this._structDirty || this._typePropsDirty || this._structGraphRef !== this.graph) {
+      this._ensureStructure();
+    }
+    if (
+      this._filterCacheVer !== this._dataVersion ||
+      this._filterCachedGeo !== onlyGeo ||
+      this._filterCachedType !== tf ||
+      this._filterCachedQuery !== q
+    ) {
+      this._filterCacheVer = this._dataVersion;
+      this._filterCachedGeo = onlyGeo;
+      this._filterCachedType = tf;
+      this._filterCachedQuery = q;
+      this._filterMatchByNode = new WeakMap();
+    }
+
+    let hit = this._filterMatchByNode.get(node);
+    if (hit !== undefined) return hit;
+
+    if (onlyGeo && !this.hasExplicitCoords(node)) {
+      hit = false;
+    } else if (tf && node.type !== tf) {
+      hit = false;
+    } else if (!q) {
+      hit = true;
+    } else if (!q.includes("\0")) {
+      hit = this._nodeSearchBlob(node).includes(q);
+    } else {
+      const has = (s) => String(s).toLowerCase().includes(q);
+      hit =
+        has(node.label) ||
+        has(node.subtitle) ||
+        has(node.locationName) ||
+        has(node.notes) ||
+        has(node.type) ||
+        node.metadata.some((m) => has(m.key) || has(m.value)) ||
+        node.pictures.some((p) => has(p.title)) ||
+        node.groupedNodes.some((g) => has(g.label) || has(g.subtitle));
+    }
+    this._filterMatchByNode.set(node, hit);
+    return hit;
   }
 
   sortedNodes(nodes) {
-    const byName = (a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" });
     switch (this.sortOrder) {
       case "alphabetical":
-        return [...nodes].sort(byName);
+        return [...nodes].sort((a, b) => NAME_COLLATOR.compare(a.label, b.label));
       case "connections":
-        return [...nodes].sort((a, b) => this.connectedEdges(b.id).length - this.connectedEdges(a.id).length);
+        this._ensureStructure();
+        return [...nodes].sort((a, b) => this.degree(b.id) - this.degree(a.id));
       case "geotagged":
+        this._ensureGeoCache();
         return [...nodes].sort((a, b) => {
-          const ga = hasExplicitCoordinates(a);
-          const gb = hasExplicitCoordinates(b);
+          const ga = this.hasExplicitCoords(a);
+          const gb = this.hasExplicitCoords(b);
           if (ga !== gb) return ga ? -1 : 1;
-          return byName(a, b);
+          return NAME_COLLATOR.compare(a.label, b.label);
         });
       default:
         return nodes;
@@ -223,12 +557,13 @@ class Store {
     const n = this.node(id);
     if (!n) return;
     n.isPinned = !n.isPinned;
+    this.physicsSettled = false;
     this.notify("props");
   }
 
   // ---- mutation: groups ------------------------------------------------------------------
 
-  combineNode(nodeId, groupId) {
+  combineNode(nodeId, groupId, emit = true) {
     if (nodeId === groupId) return;
     const moving = this.node(nodeId);
     const group = this.node(groupId);
@@ -242,22 +577,21 @@ class Store {
     group.groupedNodes.push(...members);
 
     const updated = [];
+    const seenPairs = new Set();
     for (const original of this.graph.edges) {
-      const edge = { ...original };
-      if (edge.sourceId === nodeId) edge.sourceId = groupId;
-      if (edge.targetId === nodeId) edge.targetId = groupId;
-      if (edge.sourceId === edge.targetId) continue;
-      const exists = updated.some(
-        (u) =>
-          (u.sourceId === edge.sourceId && u.targetId === edge.targetId) ||
-          (u.sourceId === edge.targetId && u.targetId === edge.sourceId),
-      );
-      if (!exists) updated.push(edge);
+      const src = original.sourceId === nodeId ? groupId : original.sourceId;
+      const tgt = original.targetId === nodeId ? groupId : original.targetId;
+      if (src === tgt) continue;
+      const pairKey = src < tgt ? `${src}\0${tgt}` : `${tgt}\0${src}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      updated.push(src === original.sourceId && tgt === original.targetId ? { ...original } : { ...original, sourceId: src, targetId: tgt });
     }
     this.graph.edges = updated;
     this.graph.nodes = this.graph.nodes.filter((n) => n.id !== nodeId);
     this.selectedId = groupId;
-    this.notify("structure");
+    this.invalidateStructure();
+    if (emit) this.notify("structure");
   }
 
   createGroup(nodeIds, title = "Combined Group") {
@@ -277,7 +611,8 @@ class Store {
       y: avgY,
     });
     this.graph.nodes.push(group);
-    for (const id of nodeIds) this.combineNode(id, group.id);
+    this.invalidateStructure();
+    for (const id of nodeIds) this.combineNode(id, group.id, false);
     this.selectedId = group.id;
     this.notify("structure");
   }
@@ -367,6 +702,7 @@ class Store {
       this.graph.edges.push(makeEdge(sourceNodeId, folder.id, "pictures folder"));
       destId = folder.id;
     }
+    this.invalidateStructure();
     const dest = this.node(destId);
     if (dest) dest.pictures.push({ id: uid(), title: picture.title, imageData: picture.imageData });
     if (move) this.removePicture(picture.id, sourceNodeId);
@@ -387,7 +723,8 @@ class Store {
   }
 
   updateEdgeLabel(edgeId, label) {
-    const e = this.graph.edges.find((x) => x.id === edgeId);
+    this._ensureStructure();
+    const e = this._edgeById.get(edgeId) || this.graph.edges.find((x) => x.id === edgeId);
     if (e) {
       e.label = label;
       this.notify("props");
@@ -409,26 +746,41 @@ class Store {
     n.y = y;
     n.vx = 0;
     n.vy = 0;
+    this.physicsSettled = false;
   }
 
   endDrag(id) {
-    if (this.draggedId === id) this.draggedId = null;
+    if (this.draggedId === id) {
+      this.draggedId = null;
+      this.physicsSettled = false;
+    }
   }
 
   // ---- view / zoom -------------------------------------------------------------------------
 
   animateView(zoom, pan, ms = 350) {
-    this.anim = { from: { zoom: this.zoom, pan: { ...this.pan } }, to: { zoom, pan }, t0: performance.now(), ms };
+    this.anim = {
+      from: { zoom: this.zoom, pan: { x: this.pan.x, y: this.pan.y } },
+      to: { zoom, pan: { x: pan.x, y: pan.y } },
+      t0: performance.now(),
+      ms,
+    };
+    this.notify("anim");
   }
 
   tickAnim(now) {
     if (!this.anim) return false;
     const { from, to, t0, ms } = this.anim;
     const t = clamp((now - t0) / ms, 0, 1);
-    const e = 1 - Math.pow(1 - t, 3);
-    this.zoom = from.zoom + (to.zoom - from.zoom) * e;
-    this.pan = { x: from.pan.x + (to.pan.x - from.pan.x) * e, y: from.pan.y + (to.pan.y - from.pan.y) * e };
+    const omt = 1 - t;
+    const e = 1 - omt * omt * omt;
+    const nextZoom = from.zoom + (to.zoom - from.zoom) * e;
+    const zoomChanged = nextZoom !== this.zoom;
+    this.zoom = nextZoom;
+    this.pan.x = from.pan.x + (to.pan.x - from.pan.x) * e;
+    this.pan.y = from.pan.y + (to.pan.y - from.pan.y) * e;
     if (t >= 1) this.anim = null;
+    if (zoomChanged) this.notify("zoom");
     return true;
   }
 
@@ -473,11 +825,12 @@ class Store {
   focusOnNode(id, street = false) {
     const target = this.node(id);
     if (!target) return;
+    const prevSel = this.selectedId;
     this.selectedId = id;
     if (this.viewMode === "graph") {
       const zoom = street ? Math.max(this.zoom, 1.35) : this.zoom;
       this.animateView(zoom, { x: -target.x * zoom, y: -target.y * zoom });
-      this.notify("select");
+      if (prevSel !== id) this.notify("select");
     } else {
       const loc = this.resolvedLocation(target);
       const switchedProvider = street && this.globeProvider === "globe";
@@ -485,7 +838,7 @@ class Store {
       this.globeFocus = { lat: loc.latitude, lon: loc.longitude, street, k: 4.5, n: this.globeFocus.n + 1 };
       if (switchedProvider) this.notify("provider");
       this.notify("globe-focus");
-      this.notify("select");
+      if (prevSel !== id) this.notify("select");
     }
   }
 
@@ -505,6 +858,7 @@ class Store {
   }
 
   setProvider(p) {
+    if (this.globeProvider === p) return;
     this.globeProvider = p;
     this.notify("provider");
   }
@@ -538,51 +892,87 @@ class Store {
 
   /** A coordinate for EVERY node so all nodes and links are visible on the globe. */
   resolvedLocation(node) {
-    if (node.latitude != null && node.longitude != null) {
-      const label = node.locationName || fmtCoord(node.latitude, node.longitude);
-      return { latitude: node.latitude, longitude: node.longitude, isExact: true, locationLabel: label };
+    this._ensureGeoCache();
+    let entry = this._geoByNode.get(node);
+    if (!entry) {
+      if (node.latitude != null && node.longitude != null) {
+        const label = node.locationName || fmtCoord(node.latitude, node.longitude);
+        entry = {
+          isExact: true,
+          result: { latitude: node.latitude, longitude: node.longitude, isExact: true, locationLabel: label },
+        };
+      } else {
+        const parsed = parsedMetadataCoordinate(node);
+        if (parsed) {
+          entry = {
+            isExact: true,
+            result: {
+              latitude: parsed.lat,
+              longitude: parsed.lon,
+              isExact: true,
+              locationLabel: node.locationName || fmtCoord(parsed.lat, parsed.lon),
+            },
+          };
+        } else {
+          const known = lookupKnownPlace(`${node.label} ${node.subtitle} ${node.locationName}`);
+          if (known) {
+            entry = {
+              isExact: true,
+              result: { latitude: known.lat, longitude: known.lon, isExact: true, locationLabel: known.name },
+            };
+          } else {
+            let anchorLat = 56.9496;
+            let anchorLon = 24.1052;
+            const edges = this.connectedEdges(node.id);
+            for (let i = 0; i < edges.length; i++) {
+              const nb = this.otherNode(edges[i], node.id);
+              if (!nb) continue;
+              if (nb.latitude != null && nb.longitude != null) {
+                anchorLat = nb.latitude;
+                anchorLon = nb.longitude;
+                break;
+              }
+              const np = parsedMetadataCoordinate(nb);
+              if (np) {
+                anchorLat = np.lat;
+                anchorLon = np.lon;
+                break;
+              }
+            }
+            entry = {
+              isExact: false,
+              anchorLat,
+              anchorLon,
+              baseLabel: node.locationName || "Cluster Estimate (Unpinned)",
+              x: NaN,
+              y: NaN,
+              result: null,
+            };
+          }
+        }
+      }
+      this._geoByNode.set(node, entry);
     }
-    const parsed = parsedMetadataCoordinate(node);
-    if (parsed) {
-      return {
-        latitude: parsed.lat,
-        longitude: parsed.lon,
-        isExact: true,
-        locationLabel: node.locationName || fmtCoord(parsed.lat, parsed.lon),
+
+    if (entry.isExact) return entry.result;
+
+    if (entry.x !== node.x || entry.y !== node.y || !entry.result) {
+      const latOffset = clamp(-node.y * 0.012, -18, 18);
+      const lonOffset = clamp(node.x * 0.022, -28, 28);
+      const lat = clamp(entry.anchorLat + latOffset, -72, 78);
+      let lon = entry.anchorLon + lonOffset;
+      if (lon > 180) lon -= 360;
+      if (lon < -180) lon += 360;
+      entry.x = node.x;
+      entry.y = node.y;
+      entry.result = {
+        latitude: lat,
+        longitude: lon,
+        isExact: false,
+        locationLabel: entry.baseLabel,
       };
     }
-    const known = lookupKnownPlace(`${node.label} ${node.subtitle} ${node.locationName}`);
-    if (known) return { latitude: known.lat, longitude: known.lon, isExact: true, locationLabel: known.name };
-
-    let anchorLat = 56.9496;
-    let anchorLon = 24.1052;
-    for (const edge of this.connectedEdges(node.id)) {
-      const nb = this.otherNode(edge, node.id);
-      if (!nb) continue;
-      if (nb.latitude != null && nb.longitude != null) {
-        anchorLat = nb.latitude;
-        anchorLon = nb.longitude;
-        break;
-      }
-      const np = parsedMetadataCoordinate(nb);
-      if (np) {
-        anchorLat = np.lat;
-        anchorLon = np.lon;
-        break;
-      }
-    }
-    const latOffset = clamp(-node.y * 0.012, -18, 18);
-    const lonOffset = clamp(node.x * 0.022, -28, 28);
-    const lat = clamp(anchorLat + latOffset, -72, 78);
-    let lon = anchorLon + lonOffset;
-    if (lon > 180) lon -= 360;
-    if (lon < -180) lon += 360;
-    return {
-      latitude: lat,
-      longitude: lon,
-      isExact: false,
-      locationLabel: node.locationName || "Cluster Estimate (Unpinned)",
-    };
+    return entry.result;
   }
 
   externalMapURL(service, node = null) {
@@ -615,6 +1005,7 @@ class Store {
 
   loadGraph(graph) {
     this.graph = graph;
+    this.invalidateStructure();
     this.selectedId = graph.nodes[0]?.id ?? null;
     this.connectingFromId = null;
     this.hoveredId = null;
@@ -625,8 +1016,11 @@ class Store {
   loadSample() {
     const g = sampleGraph();
     this.loadGraph(g);
-    this.selectedId = g.nodes.find((n) => n.type === T.base)?.id ?? null;
-    this.notify("select");
+    const baseId = g.nodes.find((n) => n.type === T.base)?.id ?? null;
+    if (this.selectedId !== baseId) {
+      this.selectedId = baseId;
+      this.notify("select");
+    }
   }
 
   clearGraph() {
@@ -641,8 +1035,10 @@ class Store {
       locationName: "Riga, Latvia",
     });
     this.graph = { title: "New Investigation", nodes: [base], edges: [] };
+    this.invalidateStructure();
     this.selectedId = base.id;
     this.connectingFromId = null;
+    this.hoveredId = null;
     this.resetView();
     this.notify("structure");
   }
@@ -653,84 +1049,117 @@ class Store {
     if (!this.physics || this.viewMode !== "graph") return false;
     const nodes = this.graph.nodes;
     const count = nodes.length;
-    if (count < 2) return false;
+    if (count < 2) {
+      this.physicsSettled = true;
+      return false;
+    }
+
+    this._ensureStructure();
+
+    if (count > this._physCap) {
+      let cap = this._physCap || 32;
+      while (cap < count) cap <<= 1;
+      this._physCap = cap;
+      this._physPx = new Float64Array(cap);
+      this._physPy = new Float64Array(cap);
+      this._physFx = new Float64Array(cap);
+      this._physFy = new Float64Array(cap);
+    }
+
+    const px = this._physPx;
+    const py = this._physPy;
+    const fx = this._physFx;
+    const fy = this._physFy;
 
     const repulsion = 9500;
     const spring = 0.038;
-    const idealBase = 175;
-    const idealPoint = 140;
     const gravity = 0.004;
     const damping = 0.8;
 
-    const fx = new Float64Array(count);
-    const fy = new Float64Array(count);
-
     for (let i = 0; i < count; i++) {
+      const n = nodes[i];
+      px[i] = n.x;
+      py[i] = n.y;
+    }
+    fx.fill(0, 0, count);
+    fy.fill(0, 0, count);
+
+    // O(N^2) pairwise Coulomb repulsion on unboxed Float64Arrays
+    for (let i = 0; i < count; i++) {
+      const xi = px[i];
+      const yi = py[i];
+      let fxi = fx[i];
+      let fyi = fy[i];
       for (let j = i + 1; j < count; j++) {
-        const dx = nodes[j].x - nodes[i].x;
-        const dy = nodes[j].y - nodes[i].y;
-        const distSq = Math.max(dx * dx + dy * dy, 400);
-        const dist = Math.sqrt(distSq);
-        const force = repulsion / distSq;
-        const ux = dx / dist;
-        const uy = dy / dist;
-        fx[i] -= ux * force;
-        fy[i] -= uy * force;
-        fx[j] += ux * force;
-        fy[j] += uy * force;
+        const dx = px[j] - xi;
+        const dy = py[j] - yi;
+        const rawSq = dx * dx + dy * dy;
+        const distSq = rawSq > 400 ? rawSq : 400;
+        const f = repulsion / (distSq * Math.sqrt(distSq));
+        const fxij = dx * f;
+        const fyij = dy * f;
+        fxi -= fxij;
+        fyi -= fyij;
+        fx[j] += fxij;
+        fy[j] += fyij;
       }
+      fx[i] = fxi;
+      fy[i] = fyi;
     }
 
-    const index = new Map(nodes.map((n, i) => [n.id, i]));
-    for (const edge of this.graph.edges) {
-      const i = index.get(edge.sourceId);
-      const j = index.get(edge.targetId);
-      if (i === undefined || j === undefined) continue;
-      const dx = nodes[j].x - nodes[i].x;
-      const dy = nodes[j].y - nodes[i].y;
-      const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-      const touchesBase = nodes[i].type === T.base || nodes[j].type === T.base;
-      const rest = touchesBase ? idealBase : idealPoint;
-      const force = spring * (dist - rest);
-      const ux = dx / dist;
-      const uy = dy / dist;
-      fx[i] += ux * force;
-      fy[i] += uy * force;
-      fx[j] -= ux * force;
-      fy[j] -= uy * force;
+    // Pre-resolved edge Hooke springs (zero Map allocations)
+    const edgeCount = this._physEdgeCount;
+    const edgeSrc = this._physEdgeSrc;
+    const edgeTgt = this._physEdgeTgt;
+    const edgeRest = this._physEdgeRest;
+    for (let k = 0; k < edgeCount; k++) {
+      const i = edgeSrc[k];
+      const j = edgeTgt[k];
+      const dx = px[j] - px[i];
+      const dy = py[j] - py[i];
+      const dSq = dx * dx + dy * dy;
+      const dist = dSq > 1 ? Math.sqrt(dSq) : 1;
+      const f = (spring * (dist - edgeRest[k])) / dist;
+      const fxij = dx * f;
+      const fyij = dy * f;
+      fx[i] += fxij;
+      fy[i] += fyij;
+      fx[j] -= fxij;
+      fy[j] -= fyij;
     }
 
-    for (let i = 0; i < count; i++) {
-      fx[i] -= nodes[i].x * gravity;
-      fy[i] -= nodes[i].y * gravity;
-    }
-
+    const draggedIdx = this.draggedId ? (this._nodeIndexById.get(this.draggedId) ?? -1) : -1;
     let moved = false;
     for (let i = 0; i < count; i++) {
       const n = nodes[i];
-      if (n.isPinned || n.id === this.draggedId) {
+      if (n.isPinned || i === draggedIdx) {
         n.vx = 0;
         n.vy = 0;
         continue;
       }
-      let vx = (n.vx + fx[i]) * damping;
-      let vy = (n.vy + fy[i]) * damping;
-      const speed = Math.sqrt(vx * vx + vy * vy);
-      if (speed > 12) {
-        vx = (vx / speed) * 12;
-        vy = (vy / speed) * 12;
-      }
-      if (speed < 0.04) {
+      let vx = (n.vx + (fx[i] - px[i] * gravity)) * damping;
+      let vy = (n.vy + (fy[i] - py[i] * gravity)) * damping;
+      const speedSq = vx * vx + vy * vy;
+      if (speedSq < 0.0016) {
+        // speed < 0.04
         n.vx = 0;
         n.vy = 0;
         continue;
+      }
+      if (speedSq > 144) {
+        // speed > 12
+        const scale = 12 / Math.sqrt(speedSq);
+        vx *= scale;
+        vy *= scale;
       }
       n.vx = vx;
       n.vy = vy;
-      n.x += vx;
-      n.y += vy;
+      n.x = px[i] + vx;
+      n.y = py[i] + vy;
       moved = true;
     }
+
+    this.physicsSettled = !moved && draggedIdx < 0;
     return moved;
   }
 }
